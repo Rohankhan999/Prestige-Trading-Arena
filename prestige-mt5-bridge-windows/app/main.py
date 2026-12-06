@@ -187,6 +187,9 @@ app = FastAPI(
     title="Prestige XM MT5 Multi-Account Read-Only Bridge",
     version="1.1.0",
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
     description=(
         "Sequential multi-account XM MT5 demo polling. "
         "Read-only: no trade execution routes."
@@ -194,7 +197,7 @@ app = FastAPI(
 )
 
 
-@app.get("/health")
+@app.get("/health", dependencies=[Depends(require_api_token)])
 def health():
     return {
         "status": "ok",
@@ -295,3 +298,5 @@ def capabilities():
         "trade_execution": False,
         "account_limit": 500,
     }
+
+
