@@ -1,0 +1,9 @@
+"use client";
+import {useState} from "react";
+import {Alert,Button,Input,Typography} from "antd";
+const {Title,Text}=Typography;
+export default function ChangePassword(){
+ const [currentPassword,setCurrent]=useState("");const [newPassword,setNext]=useState("");const [confirm,setConfirm]=useState("");const [error,setError]=useState("");const [loading,setLoading]=useState(false);
+ async function submit(e:React.FormEvent){e.preventDefault();setError("");if(newPassword!==confirm){setError("New passwords do not match.");return;}setLoading(true);try{const r=await fetch("/api/auth/change-password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword,newPassword})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not change password");window.location.href=d.role==="ADMIN"?"/admin":d.role==="MANAGER"?"/manager":"/dashboard";}catch(e:any){setError(e.message);}finally{setLoading(false);}}
+ return <main className="pta-login-page"><div className="pta-login-glow"/><div className="pta-login-card"><div className="pta-login-emblem">P</div><div className="pta-eyebrow">ACCOUNT SECURITY</div><Title level={2}>Change your password.</Title><Text className="pta-muted">Set a private password before entering your workspace.</Text><form onSubmit={submit} className="pta-login-form"><label>CURRENT PASSWORD</label><Input.Password size="large" value={currentPassword} onChange={e=>setCurrent(e.target.value)} required/><label>NEW PASSWORD · MINIMUM 12 CHARACTERS</label><Input.Password size="large" value={newPassword} onChange={e=>setNext(e.target.value)} minLength={12} required/><label>CONFIRM NEW PASSWORD</label><Input.Password size="large" value={confirm} onChange={e=>setConfirm(e.target.value)} minLength={12} required/>{error&&<Alert type="error" showIcon message={error}/>}<Button type="primary" htmlType="submit" size="large" block loading={loading}>Save new password</Button></form></div></main>;
+}

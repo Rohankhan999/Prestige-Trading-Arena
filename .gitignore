@@ -1,0 +1,64 @@
+node_modules/
+.next/
+.env
+.env.local
+prisma/dev.db
+prisma/dev.db-journal
+*.log
+
+# Environment and secrets
+.env*
+**/.env*
+!.env.example
+**/secrets/
+**/credentials/
+
+# Databases and backups
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Sensitive certificates and keys
+*.pem
+*.p12
+*.pfx
+
+# Build and logs
+node_modules/
+.next/
+*.log
+
+# TypeScript build cache
+*.tsbuildinfo
+
+# Python test and cache files
+.pytest_cache/
+**/.pytest_cache/
+__pycache__/
+**/__pycache__/
+.venv/
+**/.venv/
+venv/
+**/venv/
+*.pyc
+
+# Local code backups - do not publish
+*.backup
+*.bak
+*.pre-*
+*~
+
+# Do not publish environment templates until sanitized
+.env.example
+**/.env.example

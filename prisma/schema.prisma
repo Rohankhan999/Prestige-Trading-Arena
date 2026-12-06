@@ -1,0 +1,223 @@
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  PARTICIPANT
+}
+
+enum PaymentStatus {
+  PAID
+  UNPAID
+}
+
+enum AccountStatus {
+  CONNECTED
+  DATA_UNAVAILABLE
+  DISCONNECTED
+}
+
+enum CompetitionStatus {
+  DRAFT
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum QualificationStatus {
+  QUALIFIED
+  DISQUALIFIED
+  DATA_UNAVAILABLE
+}
+
+model User {
+  id                  String   @id @default(cuid())
+  username            String   @unique
+  name                String
+  passwordHash        String
+  role                Role     @default(PARTICIPANT)
+  active              Boolean  @default(true)
+  mustChangePassword  Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  lastLoginAt         DateTime?
+  managedById         String?
+
+  managedBy           User?    @relation("ManagerParticipants", fields: [managedById], references: [id])
+  participants        User[]   @relation("ManagerParticipants")
+  account             TradingAccount?
+  payment             Payment?
+  snapshots           EquitySnapshot[]
+  trades              Trade[]
+  calendarEvents      CalendarEvent[] @relation("PrivateCalendar")
+  loginEvents         LoginEvent[]
+  competitions        CompetitionParticipant[]
+}
+
+model Competition {
+  id              String @id @default(cuid())
+  name            String
+  status          CompetitionStatus @default(DRAFT)
+  startAt         DateTime?
+  endAt           DateTime?
+  startingBalance Float @default(1000)
+  entryFee        Float @default(30)
+  dailyDdPct      Float @default(15)
+  maxDdPct        Float @default(30)
+  leverage        Int   @default(1000)
+  createdAt       DateTime @default(now())
+  participants    CompetitionParticipant[]
+}
+
+model CompetitionParticipant {
+  id            String   @id @default(cuid())
+  competitionId String
+  userId        String
+  status        String   @default("REGISTERED")
+  paymentStatus PaymentStatus @default(UNPAID)
+  entryFee      Float    @default(0)
+  startingEquity Float?
+  endingEquity Float?
+  returnPct Float?
+  rank Int?
+  qualification QualificationStatus @default(DATA_UNAVAILABLE)
+  disqualifiedAt DateTime?
+  disqualificationReason String?
+  joinedAt      DateTime @default(now())
+  removedAt     DateTime?
+  competition   Competition @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  user          User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([competitionId, userId])
+  @@index([userId, joinedAt])
+}
+
+model TradingAccount {
+  id                      String @id @default(cuid())
+  userId                  String @unique
+  user                    User @relation(fields: [userId], references: [id])
+  broker                  String @default("XM")
+  platform                String @default("MT5")
+  accountLogin            String
+  server                  String?
+  accountType             String @default("DEMO")
+  investorSecretEncrypted String?
+  status                  AccountStatus @default(DATA_UNAVAILABLE)
+  lastSyncAt              DateTime?
+  balance                 Float @default(1000)
+  equity                  Float @default(1000)
+  floatingPnl             Float @default(0)
+  margin                  Float @default(0)
+  freeMargin              Float @default(0)
+  leverage                Int @default(0)
+  currency                String @default("USD")
+  openPositions           Int @default(0)
+  peakEquity              Float @default(1000)
+  dayStartEquity          Float @default(1000)
+  dayKey                  String?
+  profit                  Float @default(0)
+  totalTrades             Int @default(0)
+  wins                    Int @default(0)
+  dailyDdPct              Float @default(0)
+  maxDdPct                Float @default(0)
+  qualification           QualificationStatus @default(DATA_UNAVAILABLE)
+  disqualifiedAt          DateTime?
+  disqualificationReason  String?
+  snapshots               EquitySnapshot[]
+  positions               TradingPosition[]
+}
+
+model Payment {
+  id        String @id @default(cuid())
+  userId    String @unique
+  user      User @relation(fields: [userId], references: [id])
+  amount    Float @default(30)
+  status    PaymentStatus @default(UNPAID)
+  paidAt    DateTime?
+  note      String?
+}
+
+model EquitySnapshot {
+  id          String @id @default(cuid())
+  userId      String
+  user        User @relation(fields: [userId], references: [id])
+  accountId   String
+  account     TradingAccount @relation(fields: [accountId], references: [id])
+  balance     Float
+  equity      Float
+  floatingPnl Float
+  recordedAt  DateTime @default(now())
+
+  @@index([userId, recordedAt])
+}
+
+model Trade {
+  id        String @id @default(cuid())
+  userId    String
+  user      User @relation(fields: [userId], references: [id])
+  ticket    String
+  symbol    String
+  side      String
+  volume    Float
+  openPrice Float
+  closePrice Float?
+  profit    Float
+  openedAt  DateTime
+  closedAt  DateTime?
+
+  @@unique([userId, ticket])
+}
+
+model CalendarEvent {
+  id          String @id @default(cuid())
+  title       String
+  description String?
+  startsAt    DateTime
+  endsAt      DateTime?
+  isPublic    Boolean @default(true)
+  ownerId     String?
+  owner       User? @relation("PrivateCalendar", fields: [ownerId], references: [id])
+  createdAt   DateTime @default(now())
+}
+
+model LoginEvent {
+  id        String @id @default(cuid())
+  userId    String
+  user      User @relation(fields: [userId], references: [id])
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+}
+
+model AdminAlert {
+  id        String @id @default(cuid())
+  type      String
+  message   String
+  userId    String?
+  resolved  Boolean @default(false)
+  createdAt DateTime @default(now())
+}
+
+model TradingPosition {
+  id            String @id @default(cuid())
+  accountId     String
+  account       TradingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  ticket        String
+  symbol        String
+  side          String
+  volume        Float
+  openPrice     Float
+  currentPrice  Float
+  profit        Float
+  openedAt      DateTime
+  updatedAt     DateTime @updatedAt
+  @@unique([accountId, ticket])
+  @@index([accountId, updatedAt])
+}
