@@ -62,3 +62,10 @@ venv/
 # Do not publish environment templates until sanitized
 .env.example
 **/.env.example
+.neon
+
+# Local migration and recovery files
+*.before-tunnel-backup
+prisma/schema.sqlite-backup.prisma
+prisma/migration-preview.sql
+prestige-neon-transfer.json
