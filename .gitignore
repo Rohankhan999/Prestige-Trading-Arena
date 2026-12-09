@@ -69,3 +69,4 @@ venv/
 prisma/schema.sqlite-backup.prisma
 prisma/migration-preview.sql
 prestige-neon-transfer.json
+.vercel

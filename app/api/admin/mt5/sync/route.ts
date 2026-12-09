@@ -7,13 +7,7 @@ import { decryptMt5Secret } from "@/lib/crypto";
 export const dynamic = "force-dynamic";
 
 function normalizeMt5Server(server: string) {
-  const value = server.trim();
-
-  if (value.toUpperCase() === "XMGLOBAL-MT5 9") {
-    return "XMGlobal-MT5 9";
-  }
-
-  return value;
+  return server.trim();
 }
 
 export async function POST() {

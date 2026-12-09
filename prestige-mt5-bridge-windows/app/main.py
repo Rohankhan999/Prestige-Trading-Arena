@@ -1,6 +1,6 @@
-﻿
 import asyncio
 import logging
+import threading
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -10,7 +10,15 @@ from pydantic import BaseModel, Field
 
 from .auth import require_api_token
 from .config import settings
-from .mt5_client import poll_account, start_worker, stop_worker
+from .mt5_client import (
+    poll_account,
+    start_account_worker,
+    stop_account_worker,
+    stop_all_workers,
+)
+from .terminal_factory import (
+    terminal_path_for_login,
+)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("pta-mt5-bridge")
@@ -20,6 +28,7 @@ _account_state: dict[str, dict[str, Any]] = {}
 
 _worker: asyncio.Task | None = None
 _stop_event: asyncio.Event | None = None
+_registry_lock = threading.RLock()
 
 
 class AccountRegistration(BaseModel):
@@ -83,62 +92,84 @@ async def _send_heartbeat(account_id, account, error):
             )
             response.raise_for_status()
     except Exception as exc:
-        log.warning("Heartbeat failed for %s: %s", account.get("login"), exc)
+        log.warning(
+            "Heartbeat failed for account %s: %s",
+            account.get("login"),
+            exc,
+        )
+
+
+async def _poll_one_account(account_id, account, semaphore):
+    """Poll and report one account without blocking other account tasks."""
+    async with semaphore:
+        if _stop_event.is_set() or not account.get("terminalPath"):
+            return
+
+        try:
+            result = await asyncio.to_thread(poll_account, account)
+
+            log.info(
+                "Account %s trade diagnostics: closedTrades=%s, unmatched=%s, totalCloseDeals=%s",
+                account.get("login"),
+                len(result.get("closedTrades", [])),
+                result.get("unmatchedClosedDeals90d", "N/A"),
+                result.get("totalTrades90d", "N/A"),
+            )
+
+            await _send_snapshot(result)
+
+            _set_account_state(
+                account_id,
+                account,
+                True,
+                result=result,
+            )
+
+            log.info(
+                "Account %s snapshot delivered successfully",
+                account.get("login"),
+            )
+
+        except Exception as exc:
+            error = str(exc)[:300]
+
+            _set_account_state(
+                account_id,
+                account,
+                False,
+                error=error,
+            )
+
+            log.warning(
+                "Account %s poll failed: %s",
+                account.get("login"),
+                error,
+            )
+
+            await _send_heartbeat(account_id, account, error)
 
 
 async def _poll_loop():
+    # Keep laptop resource usage controlled; this can be tuned for a VPS later.
+    max_concurrent_polls = 5
+
     while not _stop_event.is_set():
-        accounts = list(_accounts.items())
+        with _registry_lock:
+            accounts = list(_accounts.items())
 
         if settings.arena_webhook_url and settings.arena_webhook_secret:
-            for account_id, account in accounts:
-                if _stop_event.is_set():
-                    break
+            semaphore = asyncio.Semaphore(max_concurrent_polls)
 
-                try:
-                    # MT5 operations run on the dedicated single worker thread.
-                    result = await asyncio.to_thread(poll_account, account)
+            tasks = [
+                asyncio.create_task(
+                    _poll_one_account(account_id, account, semaphore)
+                )
+                for account_id, account in accounts
+                if account.get("terminalPath")
+            ]
 
-                    log.info(
-                        "Account %s trade diagnostics: closedTrades=%s, unmatched=%s, totalCloseDeals=%s",
-                        account.get("login"),
-                        len(result.get("closedTrades", [])),
-                        result.get("unmatchedClosedDeals90d", "N/A"),
-                        result.get("totalTrades90d", "N/A"),
-                    )
-
-                    # Only mark connected after Arena accepts the snapshot.
-                    await _send_snapshot(result)
-
-                    _set_account_state(
-                        account_id,
-                        account,
-                        True,
-                        result=result,
-                    )
-
-                    log.info(
-                        "Account %s snapshot delivered successfully",
-                        account.get("login"),
-                    )
-
-                except Exception as exc:
-                    error = str(exc)[:300]
-
-                    _set_account_state(
-                        account_id,
-                        account,
-                        False,
-                        error=error,
-                    )
-
-                    log.warning(
-                        "Account %s poll failed: %s",
-                        account.get("login"),
-                        error,
-                    )
-
-                    await _send_heartbeat(account_id, account, error)
+            if tasks:
+                await asyncio.gather(*tasks)
 
         try:
             await asyncio.wait_for(
@@ -154,10 +185,9 @@ async def lifespan(app: FastAPI):
     global _worker, _stop_event
 
     _stop_event = asyncio.Event()
-    start_worker()
     _worker = asyncio.create_task(_poll_loop())
 
-    log.info("Prestige MT5 bridge polling service started")
+    log.info("Prestige MT5 per-account polling service started")
 
     try:
         yield
@@ -170,9 +200,7 @@ async def lifespan(app: FastAPI):
             try:
                 await asyncio.wait_for(_worker, timeout=30)
             except asyncio.TimeoutError:
-                log.error(
-                    "Polling task did not stop within 30 seconds"
-                )
+                log.error("Polling task did not stop within 30 seconds")
                 _worker.cancel()
 
                 try:
@@ -180,18 +208,18 @@ async def lifespan(app: FastAPI):
                 except asyncio.CancelledError:
                     pass
 
-        stop_worker()
+        stop_all_workers()
 
 
 app = FastAPI(
     title="Prestige XM MT5 Multi-Account Read-Only Bridge",
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
     description=(
-        "Sequential multi-account XM MT5 demo polling. "
+        "XM MT5 demo polling with isolated per-account workers. "
         "Read-only: no trade execution routes."
     ),
 )
@@ -199,10 +227,13 @@ app = FastAPI(
 
 @app.get("/health", dependencies=[Depends(require_api_token)])
 def health():
+    with _registry_lock:
+        registered = len(_accounts)
+
     return {
         "status": "ok",
         "service": "prestige-xm-mt5-readonly-bridge",
-        "registeredAccounts": len(_accounts),
+        "registeredAccounts": registered,
         "pollIntervalSeconds": settings.poll_interval_seconds,
         "workerRunning": bool(_worker and not _worker.done()),
     }
@@ -224,65 +255,122 @@ def register_accounts(payload: RegisterPayload):
             ),
         )
 
-    new_accounts = {}
-
-    for item in payload.accounts:
-        new_accounts[item.accountId] = {
-            "accountId": item.accountId,
-            "login": item.login,
-            "server": item.server,
-            "password": item.password,
-        }
-
-    removed_ids = set(_accounts) - set(new_accounts)
-
-    for account_id in removed_ids:
-        _account_state.pop(account_id, None)
-
-    _accounts = new_accounts
-
-    for account_id, account in _accounts.items():
-        _account_state.setdefault(
-            account_id,
-            {
-                "connected": False,
-                "lastSyncAt": None,
-                "login": account["login"],
-                "server": account["server"],
-                "lastError": "Waiting for first successful poll",
-            },
+    logins = [item.login for item in payload.accounts]
+    if len(logins) != len(set(logins)):
+        raise HTTPException(
+            status_code=400,
+            detail="Duplicate MT5 logins are not allowed in one registration.",
         )
 
-    log.info("Registered %s MT5 accounts", len(_accounts))
+    account_ids = [item.accountId for item in payload.accounts]
+    if len(account_ids) != len(set(account_ids)):
+        raise HTTPException(
+            status_code=400,
+            detail="Duplicate account IDs are not allowed.",
+        )
+
+    new_accounts = {}
+    failures = []
+    provisioned = 0
+
+    with _registry_lock:
+        old_accounts = dict(_accounts)
+        new_ids = set(account_ids)
+
+        for removed_id in set(old_accounts) - new_ids:
+            stop_account_worker(removed_id)
+            _account_state.pop(removed_id, None)
+
+        for item in payload.accounts:
+            account_id = item.accountId
+            account = {
+                "accountId": account_id,
+                "login": item.login,
+                "server": item.server,
+                "password": item.password,
+            }
+
+            try:
+                terminal_path = terminal_path_for_login(item.login)
+                account["terminalPath"] = terminal_path
+
+                start_account_worker(account)
+                provisioned += 1
+
+                _set_account_state(
+                    account_id,
+                    account,
+                    False,
+                    error="Waiting for first successful MT5 poll",
+                )
+
+            except Exception as exc:
+                stop_account_worker(account_id)
+
+                error = str(exc)[:300]
+                _set_account_state(
+                    account_id,
+                    account,
+                    False,
+                    error=error,
+                )
+
+                failures.append({
+                    "accountId": account_id,
+                    "login": item.login,
+                    "error": error,
+                })
+
+                log.error(
+                    "Account %s registration setup failed: %s",
+                    item.login,
+                    error,
+                )
+
+            new_accounts[account_id] = account
+
+        _accounts = new_accounts
+
+    log.info(
+        "Registered %s MT5 accounts; workers ready=%s; setup failures=%s",
+        len(_accounts),
+        provisioned,
+        len(failures),
+    )
 
     return {
         "registered": len(_accounts),
+        "workersReady": provisioned,
+        "failed": failures,
         "pollIntervalSeconds": settings.poll_interval_seconds,
-        "mode": "sequential_read_only_dedicated_worker",
+        "mode": "per_account_isolated_read_only_workers",
     }
 
 
 @app.get("/api/mt5/accounts/status", dependencies=[Depends(require_api_token)])
 def accounts_status():
-    return {
-        "registered": len(_accounts),
-        "accounts": [
-            {
-                "accountId": account_id,
-                "login": account["login"],
-                "server": account["server"],
-                **_account_state.get(
-                    account_id,
-                    {
-                        "connected": False,
-                        "lastSyncAt": None,
-                        "lastError": "Waiting for first poll",
-                    },
-                ),
-            }
-            for account_id, account in _accounts.items()
-        ],
-    }
+    with _registry_lock:
+        accounts = list(_accounts.items())
+
+        return {
+            "registered": len(accounts),
+            "accounts": [
+                {
+                    "accountId": account_id,
+                    "login": account["login"],
+                    "server": account["server"],
+                    **_account_state.get(
+                        account_id,
+                        {
+                            "connected": False,
+                            "lastSyncAt": None,
+                            "lastError": "Waiting for first poll",
+                        },
+                    ),
+                }
+                for account_id, account in accounts
+            ],
+        }
 
 
 @app.get(
@@ -294,9 +382,8 @@ def capabilities():
         "broker_scope": "XM MT5 Demo only",
         "read_only": True,
         "multi_account": True,
-        "polling": "sequential_dedicated_worker",
+        "polling": "bounded_parallel_per_account_workers",
+        "terminal_isolation": True,
         "trade_execution": False,
         "account_limit": 500,
     }
-
-

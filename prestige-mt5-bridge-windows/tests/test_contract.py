@@ -14,10 +14,13 @@ def test_multi_account_registration_and_status_routes_exist():
     assert '@app.get("/api/mt5/accounts/status"' in source
     assert 'Depends(require_api_token)' in source
 
-def test_sequential_polling_contract_exists():
+def test_parallel_polling_contract_exists():
     source = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
     client = (ROOT / "app" / "mt5_client.py").read_text(encoding="utf-8")
     assert "_poll_loop" in source
+    assert "_poll_one_account" in source
+    assert "asyncio.gather" in source
+    assert "asyncio.Semaphore" in source
     assert "asyncio.to_thread(poll_account" in source
     assert "mt5.shutdown()" in client
     assert "mt5.initialize" in client

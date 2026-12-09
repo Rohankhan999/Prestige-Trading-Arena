@@ -1,12 +1,15 @@
 ﻿import math
+import hashlib
 import multiprocessing
 import queue
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .config import settings
+from .terminal_supervisor import launch_owned_terminal, stop_owned_terminal
 
 
 class MT5Unavailable(RuntimeError):
@@ -30,35 +33,142 @@ def _last_error(mt5) -> str:
         return "Unknown MetaTrader5 error"
 
 
-def _poll_account_internal(account: dict[str, Any]) -> dict[str, Any]:
-    mt5 = _library()
-    initialized = False
+def _verify_mt5_session(account: dict[str, Any], mt5) -> None:
+    """Fail closed unless the connected terminal matches the requested account."""
+    info = mt5.account_info()
 
+    if info is None:
+        raise MT5Unavailable(
+            f"MT5 account info unavailable: {_last_error(mt5)}"
+        )
+
+    if int(info.login) != int(account["login"]):
+        raise MT5Unavailable(
+            "MT5 returned a different account login; snapshot rejected"
+        )
+
+    if str(info.server).strip().lower() != str(
+        account["server"]
+    ).strip().lower():
+        raise MT5Unavailable(
+            "MT5 returned a different server; snapshot rejected"
+        )
+
+    terminal = mt5.terminal_info()
+
+    if terminal is None or not bool(getattr(terminal, "connected", False)):
+        raise MT5Unavailable(
+            f"MT5 terminal is not connected: {_last_error(mt5)}"
+        )
+
+
+def _initialize_mt5_session(account: dict[str, Any], mt5) -> None:
+    """Initialize one account session with bounded retries and diagnostics."""
     try:
+        mt5.shutdown()
+    except Exception:
+        pass
+
+    terminal_path = str(
+        account.get("terminalPath") or settings.mt5_path
+    ).strip()
+
+    if not terminal_path:
+        raise MT5Unavailable(
+            "No dedicated MT5 terminal path configured for this account."
+        )
+
+    kwargs = {
+        "login": int(account["login"]),
+        "password": str(account["password"]),
+        "server": str(account["server"]),
+        "timeout": settings.mt5_timeout_ms,
+    }
+
+    retryable_ipc_codes = {-10005, -10001}
+    delays = (3, 5)
+    last_error = None
+
+    for attempt in range(3):
+        started = time.perf_counter()
+        print(
+            f"[MT5-DIAG] initialize START attempt={attempt + 1}/3 "
+            f"account={account['login']} server={account['server']}",
+            flush=True,
+        )
+
+        initialized = mt5.initialize(terminal_path, **kwargs)
+        elapsed = round(time.perf_counter() - started, 2)
+
+        if initialized:
+            print(
+                f"[MT5-DIAG] initialize SUCCESS attempt={attempt + 1} "
+                f"elapsed={elapsed}s",
+                flush=True,
+            )
+            try:
+                _verify_mt5_session(account, mt5)
+                print("[MT5-DIAG] account verification SUCCESS", flush=True)
+                return
+            except Exception as exc:
+                print(
+                    f"[MT5-DIAG] account verification FAILED: {exc}",
+                    flush=True,
+                )
+                try:
+                    mt5.shutdown()
+                except Exception:
+                    pass
+                raise
+
+        try:
+            last_error = mt5.last_error()
+        except Exception:
+            last_error = None
+
+        error_code = (
+            last_error[0]
+            if isinstance(last_error, (tuple, list)) and last_error
+            else None
+        )
+
+        print(
+            f"[MT5-DIAG] initialize FAILED attempt={attempt + 1} "
+            f"elapsed={elapsed}s error={last_error}",
+            flush=True,
+        )
+
+        if error_code not in retryable_ipc_codes or attempt == 2:
+            raise MT5Unavailable(
+                f"MT5 login failed for account {account['login']}: "
+                f"{last_error}"
+            )
+
         try:
             mt5.shutdown()
         except Exception:
             pass
 
-        kwargs = {
-            "login": int(account["login"]),
-            "password": str(account["password"]),
-            "server": str(account["server"]),
-            "timeout": settings.mt5_timeout_ms,
-        }
+        time.sleep(delays[attempt])
 
-        if settings.mt5_path:
-            ok = mt5.initialize(settings.mt5_path, **kwargs)
-        else:
-            ok = mt5.initialize(**kwargs)
+    raise MT5Unavailable(
+        f"MT5 IPC initialization failed for account "
+        f"{account['login']}: {last_error}"
+    )
 
-        if not ok:
-            raise MT5Unavailable(
-                f"MT5 login failed for account "
-                f"{account['login']}: {_last_error(mt5)}"
-            )
 
-        initialized = True
+def _poll_account_internal(
+    account: dict[str, Any],
+    mt5_module=None,
+    persistent: bool = False,
+) -> dict[str, Any]:
+    mt5 = mt5_module or _library()
+    initialized_here = False
+
+    try:
+        if not persistent:
+            _initialize_mt5_session(account, mt5)
+            initialized_here = True
 
         info = mt5.account_info()
         terminal = mt5.terminal_info()
@@ -66,6 +176,13 @@ def _poll_account_internal(account: dict[str, Any]) -> dict[str, Any]:
         if info is None:
             raise MT5Unavailable(
                 f"MT5 account info unavailable: {_last_error(mt5)}"
+            )
+
+        if terminal is None or not bool(
+            getattr(terminal, "connected", False)
+        ):
+            raise MT5Unavailable(
+                f"MT5 terminal is not connected: {_last_error(mt5)}"
             )
 
         if int(info.login) != int(account["login"]):
@@ -108,7 +225,9 @@ def _poll_account_internal(account: dict[str, Any]) -> dict[str, Any]:
         deals = mt5.history_deals_get(end - timedelta(days=90), end)
 
         if deals is None:
-            deals = []
+            raise MT5Unavailable(
+                f"MT5 trade history unavailable: {_last_error(mt5)}"
+            )
 
         close_entries = (
             getattr(mt5, "DEAL_ENTRY_OUT", 1),
@@ -259,112 +378,300 @@ def _poll_account_internal(account: dict[str, Any]) -> dict[str, Any]:
         }
 
     finally:
-        if initialized:
+        if initialized_here:
             try:
                 mt5.shutdown()
             except Exception:
                 pass
 
 
+
 def _worker_process_main(request_queue, response_queue):
-    """Runs in a spawned process; MT5 calls execute on this process's main thread."""
-    while True:
-        request = request_queue.get()
+    """One persistent MT5 session and owned portable terminal per account."""
+    mt5 = None
+    session_fingerprint = None
+    terminal_process = None
 
-        if request is None:
-            break
+    try:
+        while True:
+            request = request_queue.get()
 
-        request_id = request["request_id"]
+            if request is None:
+                break
 
-        try:
-            result = _poll_account_internal(request["account"])
-            response_queue.put({
-                "request_id": request_id,
-                "ok": True,
-                "result": result,
-            })
-        except BaseException as exc:
-            response_queue.put({
-                "request_id": request_id,
-                "ok": False,
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            request_id = request["request_id"]
+            account = request["account"]
+
+            try:
+                if mt5 is None:
+                    mt5 = _library()
+
+                terminal_path = str(account.get("terminalPath") or "").strip()
+                if not terminal_path:
+                    raise MT5Unavailable("No dedicated MT5 terminal path configured.")
+
+                # Close the previous owned job before replacing an exited process.
+                if terminal_process is not None and terminal_process.poll() is not None:
+                    stop_owned_terminal(terminal_process)
+                    terminal_process = None
+
+                if terminal_process is None:
+                    terminal_process = launch_owned_terminal(terminal_path)
+
+                requested_fingerprint = _account_fingerprint(account)
+
+                if session_fingerprint != requested_fingerprint:
+                    _initialize_mt5_session(account, mt5)
+                    session_fingerprint = requested_fingerprint
+                else:
+                    try:
+                        _verify_mt5_session(account, mt5)
+                    except Exception:
+                        try:
+                            mt5.shutdown()
+                        except Exception:
+                            pass
+
+                        session_fingerprint = None
+                        _initialize_mt5_session(account, mt5)
+                        session_fingerprint = requested_fingerprint
+
+                result = _poll_account_internal(
+                    account,
+                    mt5_module=mt5,
+                    persistent=True,
+                )
+
+                response_queue.put({
+                    "request_id": request_id,
+                    "ok": True,
+                    "result": result,
+                })
+
+            except BaseException as exc:
+                try:
+                    if mt5 is not None:
+                        mt5.shutdown()
+                except Exception:
+                    pass
+
+                session_fingerprint = None
+                error_text = f"{type(exc).__name__}: {exc}"
+
+                # Recover only this worker's terminal after an IPC failure.
+                recovery_failed = False
+
+                if any(code in error_text for code in ("-10005", "-10001")):
+                    if terminal_process is not None:
+                        try:
+                            stop_owned_terminal(terminal_process)
+                            terminal_process = None
+                        except Exception as recovery_exc:
+                            error_text += (
+                                f"; owned terminal recovery failed: {recovery_exc}"
+                            )
+                            recovery_failed = True
+
+                response_queue.put({
+                    "request_id": request_id,
+                    "ok": False,
+                    "error": error_text,
+                })
+
+                # Never reuse a terminal whose recovery could not be confirmed.
+                if recovery_failed:
+                    break
+
+    finally:
+        if mt5 is not None:
+            try:
+                mt5.shutdown()
+            except Exception:
+                pass
+
+        # This handle belongs only to the terminal launched by this worker.
+        stop_owned_terminal(terminal_process)
 
 
-_process = None
-_request_queue = None
-_response_queue = None
+_workers = {}
 _manager_lock = threading.RLock()
-_request_lock = threading.Lock()
 
 
-def start_worker():
-    """Start the dedicated MT5 process. Call from the FastAPI lifespan."""
-    global _process, _request_queue, _response_queue
-
-    with _manager_lock:
-        if _process is not None and _process.is_alive():
-            return
-
-        context = multiprocessing.get_context("spawn")
-        _request_queue = context.Queue()
-        _response_queue = context.Queue()
-        _process = context.Process(
-            target=_worker_process_main,
-            args=(_request_queue, _response_queue),
-            name="prestige-mt5-worker",
-        )
-        _process.start()
+def _account_fingerprint(account):
+    parts = (
+        str(account.get("accountId", "")),
+        str(account.get("login", "")),
+        str(account.get("server", "")),
+        str(account.get("terminalPath", "")),
+        str(account.get("password", "")),
+    )
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
-def stop_worker():
-    """Stop the dedicated MT5 process gracefully."""
-    global _process, _request_queue, _response_queue
+def _close_worker_record(worker):
+    process = worker.get("process")
+    request_queue = worker.get("request_queue")
+    response_queue = worker.get("response_queue")
 
-    with _manager_lock:
-        process = _process
-        request_queue = _request_queue
-
-        if process is None:
-            return
-
+    if process is not None:
         if process.is_alive() and request_queue is not None:
             try:
                 request_queue.put(None)
             except Exception:
                 pass
 
-        process.join(timeout=10)
+        try:
+            process.join(timeout=5)
+        except Exception:
+            pass
 
         if process.is_alive():
-            process.terminate()
-            process.join(timeout=5)
+            try:
+                process.terminate()
+                process.join(timeout=5)
+            except Exception:
+                pass
 
-        for channel in (_request_queue, _response_queue):
-            if channel is not None:
-                try:
-                    channel.close()
-                    channel.cancel_join_thread()
-                except Exception:
-                    pass
-
-        _process = None
-        _request_queue = None
-        _response_queue = None
+    for channel in (request_queue, response_queue):
+        if channel is not None:
+            try:
+                channel.close()
+                channel.cancel_join_thread()
+            except Exception:
+                pass
 
 
-def poll_account(account: dict[str, Any]) -> dict[str, Any]:
-    """Send one account poll request to the dedicated MT5 process."""
-    with _request_lock:
-        if _process is None or not _process.is_alive():
+def start_account_worker(account):
+    """Create or reuse the independent worker assigned to one account."""
+    account_id = str(account["accountId"])
+    terminal_path = str(account.get("terminalPath") or "").strip()
+
+    if not terminal_path:
+        raise MT5Unavailable(
+            f"No dedicated terminal path configured for account {account_id}."
+        )
+
+    fingerprint = _account_fingerprint(account)
+
+    with _manager_lock:
+        existing = _workers.get(account_id)
+
+    if existing is not None:
+        with existing["request_lock"]:
+            with _manager_lock:
+                still_current = _workers.get(account_id) is existing
+
+                if still_current and (
+                    existing["fingerprint"] == fingerprint
+                    and existing["process"].is_alive()
+                ):
+                    return
+
+                if still_current:
+                    _workers.pop(account_id, None)
+
+            _close_worker_record(existing)
+
+    context = multiprocessing.get_context("spawn")
+    request_queue = context.Queue()
+    response_queue = context.Queue()
+
+    process = context.Process(
+        target=_worker_process_main,
+        args=(request_queue, response_queue),
+        name=f"prestige-mt5-{account_id}",
+    )
+
+    worker = {
+        "process": process,
+        "request_queue": request_queue,
+        "response_queue": response_queue,
+        "request_lock": threading.Lock(),
+        "fingerprint": fingerprint,
+    }
+
+    try:
+        process.start()
+    except Exception:
+        _close_worker_record(worker)
+        raise
+
+    with _manager_lock:
+        previous = _workers.get(account_id)
+
+        if previous is not None:
+            # Registration is expected to be serialized by the API.
+            _close_worker_record(worker)
             raise MT5Unavailable(
-                "MT5 worker process is not running. Start it from the API lifespan."
+                f"Worker registration race detected for account {account_id}."
+            )
+
+        _workers[account_id] = worker
+
+    return
+
+
+def stop_account_worker(account_id):
+    account_id = str(account_id)
+
+    with _manager_lock:
+        worker = _workers.get(account_id)
+
+    if worker is None:
+        return
+
+    with worker["request_lock"]:
+        with _manager_lock:
+            if _workers.get(account_id) is worker:
+                _workers.pop(account_id, None)
+
+        _close_worker_record(worker)
+
+
+def stop_all_workers():
+    with _manager_lock:
+        account_ids = list(_workers.keys())
+
+    for account_id in account_ids:
+        stop_account_worker(account_id)
+
+
+def poll_account(account):
+    """Poll one account through its own isolated worker process."""
+    account_id = str(account["accountId"])
+    start_account_worker(account)
+
+    with _manager_lock:
+        worker = _workers.get(account_id)
+
+    if worker is None:
+        raise MT5Unavailable(
+            f"Dedicated worker unavailable for account {account_id}."
+        )
+
+    with worker["request_lock"]:
+        with _manager_lock:
+            if _workers.get(account_id) is not worker:
+                raise MT5Unavailable(
+                    f"Worker was replaced for account {account_id}; retry poll."
+                )
+
+        process = worker["process"]
+
+        if not process.is_alive():
+            with _manager_lock:
+                if _workers.get(account_id) is worker:
+                    _workers.pop(account_id, None)
+
+            _close_worker_record(worker)
+            raise MT5Unavailable(
+                f"Dedicated worker stopped for account {account_id}."
             )
 
         request_id = uuid.uuid4().hex
 
         try:
-            _request_queue.put({
+            worker["request_queue"].put({
                 "request_id": request_id,
                 "account": account,
             })
@@ -374,23 +681,34 @@ def poll_account(account: dict[str, Any]) -> dict[str, Any]:
                 settings.mt5_timeout_ms / 1000 + 30,
             )
 
-            response = _response_queue.get(timeout=timeout_seconds)
+            response = worker["response_queue"].get(
+                timeout=timeout_seconds
+            )
 
         except queue.Empty as exc:
+            with _manager_lock:
+                if _workers.get(account_id) is worker:
+                    _workers.pop(account_id, None)
+
+            _close_worker_record(worker)
+
             raise MT5Unavailable(
-                "MT5 worker timed out waiting for a response."
+                f"Dedicated MT5 worker timed out for account {account_id}."
             ) from exc
+
         except Exception as exc:
             raise MT5Unavailable(
-                f"MT5 worker communication failed: {exc}"
+                f"Worker communication failed for account {account_id}: {exc}"
             ) from exc
 
         if response.get("request_id") != request_id:
             raise MT5Unavailable(
-                "MT5 worker returned an unexpected response."
+                f"Unexpected worker response for account {account_id}."
             )
 
         if not response.get("ok"):
-            raise MT5Unavailable(response.get("error", "Unknown MT5 worker error"))
+            raise MT5Unavailable(
+                response.get("error", "Unknown MT5 worker error")
+            )
 
         return response["result"]
