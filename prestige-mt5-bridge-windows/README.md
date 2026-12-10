@@ -58,3 +58,9 @@ Open the normal terminal on a demo account before starting the bridge. It polls
 the selected accounts serially using the registered investor credentials. Each
 snapshot is checked against the expected account number, server and demo mode.
 Keep this terminal dedicated to monitoring while the test runs.
+
+If the sequential test reports authorization failure even though a manual
+A → B → A check passes, run `python run_normal_demo_test.py` with the same test
+settings. Enter both known-working demo investor passwords at its hidden local
+prompts. The bridge uses them for that process only. Its sync log reports whether
+each entered password matches Arena's saved value without displaying either value.

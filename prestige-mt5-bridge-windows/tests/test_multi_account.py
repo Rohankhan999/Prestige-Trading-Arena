@@ -567,3 +567,33 @@ def test_two_normal_demo_accounts_are_polled_and_published_serially(monkeypatch,
     assert received == [("a", 5678.0), ("b", 4321.0), ("a", 5678.0), ("b", 4321.0)]
     assert fake.switches == [87654321, 12345678, 87654321]
     assert all(kwargs["portable"] is False for kwargs in fake.initialized)
+
+
+def test_normal_password_prompt_overrides_and_compares_without_logging_password(monkeypatch, tmp_path, caplog):
+    import logging
+    from app import main
+
+    exe = tmp_path / "terminal64.exe"
+    exe.touch()
+    monkeypatch.setattr(main, "settings", SimpleNamespace(
+        arena_webhook_url="https://example.test/api/mt5/snapshot",
+        arena_webhook_secret="test",
+        mt5_path=str(exe), normal_demo_logins=("12345678", "87654321"), normal_demo_login="",
+        poll_interval_seconds=15,
+    ))
+    monkeypatch.setattr(main, "_accounts", {})
+    monkeypatch.setattr(main, "_account_state", {})
+    monkeypatch.setattr(main, "_normal_test_passwords", {"12345678": "correct-local-a", "87654321": "same-investor-b"})
+    monkeypatch.setattr(main, "stop_account_worker", lambda account_id: None)
+    payload = main.RegisterPayload(accounts=[
+        main.AccountRegistration(accountId="a", login="12345678", server="XMGlobal-MT5 9", password="stale-arena-a"),
+        main.AccountRegistration(accountId="b", login="87654321", server="XMGlobal-MT5 7", password="same-investor-b"),
+    ])
+    with caplog.at_level(logging.INFO):
+        main.register_accounts(payload)
+
+    assert main._accounts["a"]["password"] == "correct-local-a"
+    assert main._accounts["b"]["password"] == "same-investor-b"
+    assert "differs from Arena's saved value" in caplog.text
+    assert "matches Arena's saved value" in caplog.text
+    assert all(secret not in caplog.text for secret in ("correct-local-a", "stale-arena-a", "same-investor-b"))

@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 import threading
 import time
@@ -34,6 +35,7 @@ _worker: asyncio.Task | None = None
 _stop_event: asyncio.Event | None = None
 _registry_lock = threading.RLock()
 _next_provision_retry: dict[str, float] = {}
+_normal_test_passwords: dict[str, str] = {}
 
 
 class AccountRegistration(BaseModel):
@@ -426,7 +428,12 @@ def register_accounts(payload: RegisterPayload):
             if normal_path:
                 account.update(terminalPath=normal_path, normalTerminal=True)
                 if sequential_logins:
-                    account.update(normalSequential=True, password=item.password)
+                    password = _normal_test_passwords.get(item.login, item.password)
+                    if item.login in _normal_test_passwords:
+                        matches = hmac.compare_digest(password.encode("utf-8"), item.password.encode("utf-8"))
+                        log.info("Account %s: locally entered investor password %s Arena's saved value; using local input for this test",
+                                 item.login, "matches" if matches else "differs from")
+                    account.update(normalSequential=True, password=password)
                 previous = old_accounts.get(account_id)
                 if previous != account:
                     stop_account_worker(account_id)
