@@ -9,6 +9,10 @@ load_dotenv()
 class Settings:
     api_token: str = os.getenv("API_TOKEN", "").strip()
     normal_demo_login: str = os.getenv("MT5_NORMAL_DEMO_LOGIN", "").strip()
+    normal_demo_logins: tuple[str, ...] = tuple(
+        login.strip() for login in os.getenv("MT5_NORMAL_DEMO_LOGINS", "").split(",")
+        if login.strip()
+    )
     mt5_path: str = os.getenv("MT5_PATH", "").strip()
 
     mt5_template_path: str = os.getenv(

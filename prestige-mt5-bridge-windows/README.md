@@ -51,3 +51,10 @@ If the installed (non-portable) terminal can connect to Python, set `MT5_PATH` t
 Open that terminal and sign in manually with the demo investor password, start the
 bridge, then sync in Arena. The bridge validates login, server and demo mode before
 reporting data. Leave `MT5_NORMAL_DEMO_LOGIN` blank to use the isolated portable mode.
+
+For the opt-in two-account test, leave `MT5_NORMAL_DEMO_LOGIN` blank and set
+`MT5_NORMAL_DEMO_LOGINS` to two comma-separated XM Demo logins registered in Arena.
+Open the normal terminal on a demo account before starting the bridge. It polls
+the selected accounts serially using the registered investor credentials. Each
+snapshot is checked against the expected account number, server and demo mode.
+Keep this terminal dedicated to monitoring while the test runs.

@@ -15,6 +15,7 @@ from .auth import require_api_token
 from .config import settings
 from .mt5_client import (
     poll_account,
+    poll_normal_demo_account,
     start_account_worker,
     stop_account_worker,
     stop_all_workers,
@@ -150,7 +151,10 @@ async def _poll_one_account(account_id, account, semaphore, start_delay=0.0):
                 return
 
         try:
-            result = await asyncio.to_thread(poll_account, account)
+            if account.get("normalSequential"):
+                result = await asyncio.to_thread(poll_normal_demo_account, account)
+            else:
+                result = await asyncio.to_thread(poll_account, account)
 
             log.info(
                 "Account %s trade diagnostics: closedTrades=%s, unmatched=%s, totalCloseDeals=%s",
@@ -231,7 +235,8 @@ async def _restore_accounts():
 
 
 async def _poll_loop():
-    poll_slots = asyncio.Semaphore(settings.max_concurrent_polls)
+    sequential = bool(getattr(settings, "normal_demo_logins", ()))
+    poll_slots = asyncio.Semaphore(1 if sequential else settings.max_concurrent_polls)
     provision_slot = asyncio.Semaphore(1)
     running: dict[str, asyncio.Task] = {}
 
@@ -270,7 +275,7 @@ async def _poll_loop():
                     if account_id in running:
                         continue
                     delay = 0.0
-                    if _account_state.get(account_id, {}).get("lastSyncAt") is None:
+                    if not sequential and _account_state.get(account_id, {}).get("lastSyncAt") is None:
                         delay = new_account_index * settings.init_stagger_seconds
                         new_account_index += 1
                     running[account_id] = asyncio.create_task(
@@ -381,15 +386,20 @@ def register_accounts(payload: RegisterPayload):
         )
 
     normal_login = getattr(settings, "normal_demo_login", "")
+    sequential_logins = getattr(settings, "normal_demo_logins", ())
+    if sequential_logins and (normal_login or len(sequential_logins) != 2 or len(set(sequential_logins)) != 2):
+        raise HTTPException(status_code=503, detail="Set exactly two distinct MT5_NORMAL_DEMO_LOGINS and leave MT5_NORMAL_DEMO_LOGIN blank.")
     normal_path = None
     items = payload.accounts
-    if normal_login:
+    if normal_login or sequential_logins:
         path = Path(settings.mt5_path)
         if not path.is_absolute() or path.name.lower() != "terminal64.exe" or not path.is_file():
             raise HTTPException(status_code=503, detail="Set MT5_PATH to the installed normal terminal64.exe.")
-        items = [item for item in items if item.login == normal_login]
-        if not items:
-            raise HTTPException(status_code=422, detail="The configured MT5_NORMAL_DEMO_LOGIN is missing from Arena sync.")
+        by_login = {item.login: item for item in items}
+        selected_logins = sequential_logins or (normal_login,)
+        if any(login not in by_login for login in selected_logins):
+            raise HTTPException(status_code=422, detail="A configured normal terminal demo login is missing from Arena sync.")
+        items = [by_login[login] for login in selected_logins]
         normal_path = str(path)
 
     new_accounts = {}
@@ -415,6 +425,8 @@ def register_accounts(payload: RegisterPayload):
             }
             if normal_path:
                 account.update(terminalPath=normal_path, normalTerminal=True)
+                if sequential_logins:
+                    account.update(normalSequential=True, password=item.password)
                 previous = old_accounts.get(account_id)
                 if previous != account:
                     stop_account_worker(account_id)
@@ -498,7 +510,8 @@ def register_accounts(payload: RegisterPayload):
         "queued": queued,
         "failed": failures,
         "pollIntervalSeconds": settings.poll_interval_seconds,
-        "mode": "normal_terminal_single_demo" if normal_path else "per_account_isolated_read_only_workers",
+        "mode": ("normal_terminal_sequential_demo" if sequential_logins else
+                 "normal_terminal_single_demo" if normal_path else "per_account_isolated_read_only_workers"),
         "skipped": len(payload.accounts) - len(items),
     }
 
@@ -535,12 +548,15 @@ def accounts_status():
     dependencies=[Depends(require_api_token)],
 )
 def capabilities():
+    sequential = bool(settings.normal_demo_logins)
+    single = bool(settings.normal_demo_login) and not sequential
     return {
         "broker_scope": "XM MT5 Demo only",
         "read_only": True,
-        "multi_account": True,
-        "polling": "bounded_parallel_per_account_workers",
-        "terminal_isolation": True,
+        "multi_account": not single,
+        "polling": ("sequential_normal_terminal" if sequential else
+                    "single_normal_terminal" if single else "bounded_parallel_per_account_workers"),
+        "terminal_isolation": not (single or sequential),
         "trade_execution": False,
-        "account_limit": 500,
+        "account_limit": 2 if sequential else 1 if single else 500,
     }

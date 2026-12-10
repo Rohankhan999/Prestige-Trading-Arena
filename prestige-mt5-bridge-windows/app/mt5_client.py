@@ -395,6 +395,40 @@ def _poll_account_internal(
 
 
 
+_normal_sequential_lock = threading.Lock()
+
+
+def poll_normal_demo_account(account: dict[str, Any]) -> dict[str, Any]:
+    """Read one account at a time through the same installed terminal."""
+    with _normal_sequential_lock:
+        mt5 = _library()
+        try:
+            if not mt5.initialize(account["terminalPath"], portable=False, timeout=settings.mt5_timeout_ms):
+                raise MT5Unavailable(f"Normal terminal IPC attach failed: {_last_error(mt5)}")
+
+            current = mt5.account_info()
+            demo_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", -1)
+            if current is None or getattr(current, "trade_mode", None) != demo_mode:
+                raise MT5Unavailable("Sign in to an XM demo account in normal MetaTrader 5 before polling.")
+
+            if (str(current.login) != account["login"]
+                    or current.server.strip().casefold() != account["server"].strip().casefold()):
+                server = account["server"].strip()
+                prefix, _, number = server.rpartition(" ")
+                if prefix.casefold() == "xmglobal-mt5" and number.isdecimal():
+                    server = f"XMGlobal-MT5 {number}"
+                if not mt5.login(int(account["login"]), password=account["password"],
+                                 server=server, timeout=settings.mt5_timeout_ms):
+                    raise MT5Unavailable(f"XM demo account switch failed: {_last_error(mt5)}")
+
+            _verify_mt5_session(account, mt5)
+            snapshot = _poll_account_internal(account, mt5_module=mt5, persistent=True)
+            _verify_mt5_session(account, mt5)
+            return snapshot
+        finally:
+            mt5.shutdown()
+
+
 def _worker_process_main(request_queue, response_queue):
     """One persistent MT5 session and owned portable terminal per account."""
     mt5 = None

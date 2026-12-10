@@ -501,3 +501,69 @@ def test_normal_worker_attaches_without_credentials_and_rejects_live_account(mon
     error = responses.get_nowait()
     assert not error["ok"]
     assert "requires an XM MetaTrader 5 demo account" in error["error"]
+
+
+def test_two_normal_demo_accounts_are_polled_and_published_serially(monkeypatch, tmp_path):
+    import asyncio
+    from app import main
+
+    class SwitchingMT5(FakeMT5):
+        ACCOUNT_TRADE_MODE_DEMO = 0
+
+        def __init__(self):
+            super().__init__()
+            self.active = (12345678, "XMGlobal-MT5 9")
+            self.switches = []
+
+        def account_info(self):
+            info = super().account_info()
+            info.login, info.server = self.active
+            info.trade_mode = self.ACCOUNT_TRADE_MODE_DEMO
+            info.equity = float(info.login % 10000)
+            return info
+
+        def login(self, login, *, password, server, timeout):
+            assert password in {"investor-a", "investor-b"}
+            assert server.startswith("XMGlobal-MT5 ")
+            self.active = (login, server)
+            self.switches.append(login)
+            return True
+
+    exe = tmp_path / "terminal64.exe"
+    exe.touch()
+    fake = SwitchingMT5()
+    monkeypatch.setattr(mt5_client, "_library", lambda: fake)
+    monkeypatch.setattr(main, "settings", SimpleNamespace(
+        arena_webhook_url="https://example.test/api/mt5/snapshot",
+        arena_webhook_secret="test",
+        mt5_path=str(exe), normal_demo_logins=("12345678", "87654321"), normal_demo_login="",
+        poll_interval_seconds=0.01, max_concurrent_polls=3, init_stagger_seconds=0,
+    ))
+    monkeypatch.setattr(main, "_accounts", {})
+    monkeypatch.setattr(main, "_account_state", {})
+    monkeypatch.setattr(main, "stop_account_worker", lambda account_id: None)
+    payload = main.RegisterPayload(accounts=[
+        main.AccountRegistration(accountId="a", login="12345678", server="XMGLOBAL-MT5 9", password="investor-a"),
+        main.AccountRegistration(accountId="b", login="87654321", server="XMGLOBAL-MT5 7", password="investor-b"),
+        main.AccountRegistration(accountId="c", login="99999999", server="XMGlobal-MT5 6", password="investor-c"),
+    ], deferProvisioning=True)
+    registered = main.register_accounts(payload)
+    assert (registered["registered"], registered["skipped"]) == (2, 1)
+    assert main.capabilities()["account_limit"] == 2
+
+    received = []
+
+    async def send(snapshot):
+        received.append((snapshot["accountId"], snapshot["equity"]))
+        if len(received) == 4:
+            main._stop_event.set()
+
+    async def run():
+        monkeypatch.setattr(main, "_stop_event", asyncio.Event())
+        await asyncio.wait_for(main._poll_loop(), timeout=2)
+
+    monkeypatch.setattr(main, "_send_snapshot", send)
+    asyncio.run(run())
+    assert received == [("a", 5678.0), ("b", 4321.0), ("a", 5678.0), ("b", 4321.0)]
+    assert fake.switches == [87654321, 12345678, 87654321]
+    assert all(kwargs["portable"] is False for kwargs in fake.initialized)
