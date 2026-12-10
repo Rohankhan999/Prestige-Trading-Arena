@@ -9,9 +9,9 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const name = String(body.name || "").trim();
     const startingBalance = Number(body.startingBalance ?? 1000);
-    const entryFee = Number(body.entryFee ?? 0);
-    const dailyDdPct = Number(body.dailyDdPct ?? 5);
-    const maxDdPct = Number(body.maxDdPct ?? 10);
+    const entryFee = Number(body.entryFee ?? 30);
+    const dailyDdPct = Number(body.dailyDdPct ?? 15);
+    const maxDdPct = Number(body.maxDdPct ?? 30);
     const leverage = Number(body.leverage ?? 1000);
     const startAt = body.startAt ? new Date(body.startAt) : null;
     const endAt = body.endAt ? new Date(body.endAt) : null;

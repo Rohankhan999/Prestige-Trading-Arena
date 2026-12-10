@@ -26,6 +26,19 @@ class Settings:
     poll_interval_seconds: int = max(
         5, int(os.getenv("POLL_INTERVAL_SECONDS", "15"))
     )
+    # How many accounts may be polled at the same time. Lower this on a weak PC.
+    max_concurrent_polls: int = max(
+        1, int(os.getenv("MT5_MAX_CONCURRENT_POLLS", "3"))
+    )
+    # Accounts that have never connected start one after another with this gap,
+    # so several terminals do not launch and log in at the same instant.
+    init_stagger_seconds: float = max(
+        0.0, float(os.getenv("MT5_INIT_STAGGER_SECONDS", "8"))
+    )
+    # How often to retry building a terminal that failed during registration.
+    provision_retry_seconds: int = max(
+        15, int(os.getenv("MT5_PROVISION_RETRY_SECONDS", "60"))
+    )
 
 
 settings = Settings()

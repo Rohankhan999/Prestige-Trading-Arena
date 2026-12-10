@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import threading
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -29,6 +30,7 @@ _account_state: dict[str, dict[str, Any]] = {}
 _worker: asyncio.Task | None = None
 _stop_event: asyncio.Event | None = None
 _registry_lock = threading.RLock()
+_next_provision_retry: dict[str, float] = {}
 
 
 class AccountRegistration(BaseModel):
@@ -99,8 +101,45 @@ async def _send_heartbeat(account_id, account, error):
         )
 
 
-async def _poll_one_account(account_id, account, semaphore):
+def _retry_provisioning(account_id, account):
+    """Try again to build the terminal of an account whose setup failed earlier.
+
+    Returns None when the account is ready (or not due yet) and the error text
+    when it is still failing.
+    """
+    now = time.monotonic()
+    if now < _next_provision_retry.get(account_id, 0):
+        return None
+    _next_provision_retry[account_id] = now + settings.provision_retry_seconds
+
+    with _registry_lock:
+        if _accounts.get(account_id) is not account or account.get("terminalPath"):
+            return None
+        try:
+            account["terminalPath"] = terminal_path_for_login(account["login"])
+            start_account_worker(account)
+            _set_account_state(
+                account_id,
+                account,
+                False,
+                error="Waiting for first successful MT5 poll",
+            )
+            log.info("Account %s terminal provisioned on retry", account.get("login"))
+            return None
+        except Exception as exc:
+            stop_account_worker(account_id)
+            account.pop("terminalPath", None)
+            error = str(exc)[:300]
+            _set_account_state(account_id, account, False, error=error)
+            log.error("Account %s provisioning retry failed: %s", account.get("login"), error)
+            return error
+
+
+async def _poll_one_account(account_id, account, semaphore, start_delay=0.0):
     """Poll and report one account without blocking other account tasks."""
+    if start_delay > 0:
+        await asyncio.sleep(start_delay)
+
     async with semaphore:
         if _stop_event.is_set() or not account.get("terminalPath"):
             return
@@ -150,23 +189,44 @@ async def _poll_one_account(account_id, account, semaphore):
 
 
 async def _poll_loop():
-    # Keep laptop resource usage controlled; this can be tuned for a VPS later.
-    max_concurrent_polls = 5
+    # Keep laptop resource usage controlled; tune MT5_MAX_CONCURRENT_POLLS for a VPS.
+    max_concurrent_polls = settings.max_concurrent_polls
 
     while not _stop_event.is_set():
         with _registry_lock:
             accounts = list(_accounts.items())
 
         if settings.arena_webhook_url and settings.arena_webhook_secret:
+            # Accounts whose terminal could not be built are retried and reported,
+            # instead of being skipped silently forever.
+            for account_id, account in accounts:
+                if not account.get("terminalPath"):
+                    error = await asyncio.to_thread(
+                        _retry_provisioning, account_id, account
+                    )
+                    if error:
+                        await _send_heartbeat(account_id, account, error)
+
             semaphore = asyncio.Semaphore(max_concurrent_polls)
 
-            tasks = [
-                asyncio.create_task(
-                    _poll_one_account(account_id, account, semaphore)
+            # Accounts that have never synced are started one after another.
+            tasks = []
+            new_account_index = 0
+            for account_id, account in accounts:
+                if not account.get("terminalPath"):
+                    continue
+                never_synced = (
+                    _account_state.get(account_id, {}).get("lastSyncAt") is None
                 )
-                for account_id, account in accounts
-                if account.get("terminalPath")
-            ]
+                delay = 0.0
+                if never_synced:
+                    delay = new_account_index * settings.init_stagger_seconds
+                    new_account_index += 1
+                tasks.append(
+                    asyncio.create_task(
+                        _poll_one_account(account_id, account, semaphore, delay)
+                    )
+                )
 
             if tasks:
                 await asyncio.gather(*tasks)
@@ -339,7 +399,8 @@ def register_accounts(payload: RegisterPayload):
     )
 
     return {
-        "registered": len(_accounts),
+        "registered": provisioned,
+        "total": len(_accounts),
         "workersReady": provisioned,
         "failed": failures,
         "pollIntervalSeconds": settings.poll_interval_seconds,

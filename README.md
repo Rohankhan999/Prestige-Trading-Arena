@@ -1,6 +1,6 @@
 # Prestige Trading Arena — Admin + XM MT5 Multi-Account Release Candidate
 
-This is a local-first Next.js / Prisma Arena application plus a Windows Python MT5 bridge. The bridge is read-only and polls multiple XM MT5 Demo accounts sequentially. No order placement, modification, or close API exists.
+This is a local-first Next.js / Prisma Arena application plus a Windows Python MT5 bridge. The bridge is read-only. Every XM MT5 Demo account runs in its own isolated terminal and worker process, so one failing account does not affect the others. No order placement, modification, or close API exists.
 
 ## Included modules
 
@@ -22,7 +22,7 @@ This package is a **local integration release candidate**, not a claim of public
 
 1. Extract the ZIP into a NEW folder. Stop the old Next.js server with `Ctrl+C` before switching folders.
 2. Copy your existing `.env` into the new project folder. **Preserve the exact existing `MT5_CREDENTIALS_KEY`** if any encrypted MT5 passwords already exist; changing or losing it makes those saved passwords unreadable.
-3. Back up the old `prisma/dev.db`, then copy that file into the new project's `prisma` folder, replacing the bundled empty database. Do not overwrite the old database.
+3. The database is PostgreSQL on Neon. Set `DATABASE_URL` (pooled connection string) and `DATABASE_URL_UNPOOLED` (direct connection string) in `.env`. See `ENVIRONMENT.md` for every variable.
 4. Add or confirm these values in the new `.env`:
    - `AUTH_SECRET`: random secret, at least 32 characters.
    - `MT5_WEBHOOK_SECRET`: random secret, at least 32 characters.
@@ -47,7 +47,7 @@ This package is a **local integration release candidate**, not a claim of public
    Run `npm run db:seed` only if you need to create the first Admin user and the database does not already contain one. The seed does not overwrite an existing admin password.
 7. Open `http://localhost:3000`.
 
-The SQLite database is `prisma/dev.db` (the `file:./dev.db` URL is resolved relative to `prisma/schema.prisma`). Keep backups outside the project folder.
+Data lives in your Neon PostgreSQL database. Use Neon's own branching/backups before schema changes.
 
 ## Windows MT5 bridge setup
 
@@ -61,13 +61,14 @@ The SQLite database is `prisma/dev.db` (the `file:./dev.db` URL is resolved rela
    - `POLL_INTERVAL_SECONDS=15` (this is the pause after each full polling cycle, not a guaranteed 15-second per-account refresh).
 4. Run `run.bat` again and leave its window open. Uvicorn listens on `127.0.0.1:8000`.
 5. In Arena Admin → **XM MT5 Monitor**, click **Sync all accounts to bridge**. This registers all participant XM Demo accounts with the bridge. After restarting Uvicorn, click this button again because the bridge's active account list is held in memory.
-6. Wait for the sequential poll to complete. The first successful snapshot changes account status to CONNECTED. If login, server, investor password, terminal, or webhook is wrong, the account remains DATA_UNAVAILABLE and an alert is raised.
+6. Wait for the first poll. Terminals for accounts that have never connected are started one after another (see `MT5_INIT_STAGGER_SECONDS`). The first successful snapshot changes account status to CONNECTED. If login, server, investor password, terminal, or webhook is wrong, the account remains DATA_UNAVAILABLE and an alert is raised.
 
 ## Multi-account behavior and limits
 
-- The Windows bridge switches MT5 terminal login and polls each account sequentially, using the supplied investor password. It verifies the returned login and server before publishing a snapshot.
+- The Windows bridge gives every account its own copy of the MT5 terminal (portable mode) and its own worker process, and logs in with the supplied investor password. It verifies the returned login and server before publishing a snapshot. `MT5_MAX_CONCURRENT_POLLS` limits how many accounts are polled at the same moment.
+- **Sync all accounts** reports exactly how many accounts are ready and lists the ones that failed with the reason. Failed accounts are retried automatically every `MT5_PROVISION_RETRY_SECONDS` and raise an alert in the Admin Alerts tab.
 - Per-account snapshots contain balance, equity, floating P/L, margin, free margin, leverage, currency, open position details, and closed-deal totals for the recent 90-day history.
-- The terminal is switched between accounts. Do not use the same MT5 terminal for manual trading while the bridge is running.
+- Each account's terminal copy is owned by the bridge. Do not open or trade in those terminal copies manually while the bridge is running.
 - Total cycle duration depends on account count, terminal initialization time and broker/network response. Increase the interval for a large participant list.
 - The bridge keeps the registered credential list in memory and does not persist it to a plaintext file. Re-register after a bridge restart.
 - Investor password must be accepted for read-only login by XM. If XM does not permit the provided password/server combination, the account will not connect.
@@ -75,7 +76,7 @@ The SQLite database is `prisma/dev.db` (the `file:./dev.db` URL is resolved rela
 ## Competition rules
 
 - Competition duration is exactly 7 days.
-- Default daily drawdown and trailing maximum drawdown are set per competition in its form (current UI defaults: 5% daily, 10% max); rules are not silently changed by the bridge.
+- Defaults are 15% daily drawdown, 30% trailing maximum drawdown, $1,000 starting balance, $30 entry fee and 1:1000 leverage. They are set per competition in its form and are never changed by the bridge.
 - At activation, all participant accounts must be connected and have the same configured starting balance and leverage. The application captures actual starting equity per participant.
 - Only one active competition per participant is permitted to prevent overlapping rule baselines.
 - Participants cannot be added after activation. Complete the competition from Admin to freeze ending equity and rankings.
@@ -94,3 +95,24 @@ The SQLite database is `prisma/dev.db` (the `file:./dev.db` URL is resolved rela
 - Python bytecode compilation: passed.
 - A real XM MT5 multi-account login/poll was not run in this build environment because it requires the user's Windows terminal and broker credentials.
 - The Next.js dependency install/build could not be completed in this environment because the npm registry install timed out. Run the Arena setup commands above on the Windows PC; report any exact error for a targeted fix.
+
+## Risk engine (what is enforced and when)
+
+- Drawdown is measured on **equity**, so floating losses count. Daily drawdown is measured from the day's opening equity (Asia/Karachi calendar day); maximum drawdown is trailing, measured from the highest equity reached. Touching either limit disqualifies the participant, and the disqualification is permanent for that competition.
+- Opening equity of a new day is the last equity seen before midnight (if it is at most 6 hours old), so a loss that happened before the bridge's first report of the day is not hidden.
+- Competition end: the result is frozen from the last recorded equity at or before the end time. Trading after the end time cannot change rankings or cause a disqualification.
+- If a participant's account stops reporting for more than `MT5_STALE_MINUTES` (default 5), it is shown as DATA_UNAVAILABLE and an admin alert is raised. This never disqualifies anyone. The alert closes itself when data resumes.
+- A participant whose last recorded equity before the end time is older than that window is not ranked (DATA_UNAVAILABLE).
+- Activation requires: 7-day range, every participant marked PAID, every account CONNECTED with fresh data (not older than the stale window), correct starting balance and leverage, and no overlap with another active competition. A competition holds at most 30 participants (`MAX_PARTICIPANTS_PER_COMPETITION`).
+- Prizes: 1st $150, 2nd $100, 3rd $50 (shown on the leaderboard, history and participant dashboard). Tied returns share a rank.
+- Leaderboard and history pages require login.
+
+## Tests
+
+```powershell
+npm test                                # risk engine unit tests
+cd prestige-mt5-bridge-windows
+python -m pytest tests                  # bridge unit tests (no MT5 needed)
+```
+
+The `test_mt5_*.py` files in the bridge root need a real MT5 terminal and are run by hand on the Windows host.

@@ -5,6 +5,8 @@ import { getSession } from "@/lib/auth";
 import { decryptMt5Secret } from "@/lib/crypto";
 
 export const dynamic = "force-dynamic";
+// Building the first terminal copies for several accounts can take a while.
+export const maxDuration = 60;
 
 function normalizeMt5Server(server: string) {
   return server.trim();
@@ -76,7 +78,7 @@ export async function POST() {
         },
         body: JSON.stringify({ accounts }),
         cache: "no-store",
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(55000),
       }
     );
 
@@ -94,9 +96,18 @@ export async function POST() {
       );
     }
 
+    const failed = Array.isArray(payload.failed)
+      ? payload.failed.map((f: any) => ({
+          login: String(f?.login ?? ""),
+          error: String(f?.error ?? "Unknown error").slice(0, 240),
+        }))
+      : [];
+
     return NextResponse.json({
       ok: true,
       registered: payload.registered || 0,
+      total: payload.total ?? (payload.registered || 0) + failed.length,
+      failed,
       pollIntervalSeconds: payload.pollIntervalSeconds,
       mode: payload.mode,
     });
@@ -105,7 +116,7 @@ export async function POST() {
       {
         error:
           e?.name === "TimeoutError"
-            ? "Bridge connection timed out. Check that Uvicorn is running on the configured machine."
+            ? "Bridge did not answer in time. Check that Uvicorn and the Cloudflare tunnel are running. If this is the first sync of new accounts the bridge may still be building their terminals: wait a minute and press Sync again."
             : e?.message || "Could not register accounts with the MT5 bridge.",
       },
       { status: 502 }

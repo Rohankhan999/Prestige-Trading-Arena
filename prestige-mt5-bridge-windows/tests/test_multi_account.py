@@ -22,7 +22,7 @@ class FakeMT5:
 def test_poll_account_logs_into_requested_account(monkeypatch):
     fake = FakeMT5()
     monkeypatch.setattr(mt5_client, "_library", lambda: fake)
-    result = mt5_client._poll_account_internal({"accountId":"db-account-1","login":"12345678","server":"XMGlobal-MT5 9","password":"read-only-secret"})
+    result = mt5_client._poll_account_internal({"accountId":"db-account-1","login":"12345678","server":"XMGlobal-MT5 9","password":"read-only-secret","terminalPath":r"D:\Mock-MT5\terminal64.exe"})
     assert fake.initialized[0]["login"] == 12345678
     assert fake.initialized[0]["server"] == "XMGlobal-MT5 9"
     assert result["accountId"] == "db-account-1"
@@ -38,7 +38,7 @@ def test_wrong_account_login_is_rejected(monkeypatch):
     monkeypatch.setattr(mt5_client, "_library", lambda: fake)
     import pytest
     with pytest.raises(mt5_client.MT5Unavailable, match="different account login"):
-        mt5_client._poll_account_internal({"accountId":"db-account-2","login":"99999999","server":"XMGlobal-MT5 9","password":"read-only-secret"})
+        mt5_client._poll_account_internal({"accountId":"db-account-2","login":"99999999","server":"XMGlobal-MT5 9","password":"read-only-secret","terminalPath":r"D:\Mock-MT5\terminal64.exe"})
 
 def test_worker_reuses_persistent_mt5_connection_and_cleans_up(monkeypatch):
     import queue
@@ -152,6 +152,7 @@ def test_missing_trade_history_is_not_reported_as_zero_trades(monkeypatch):
             "login": "12345678",
             "server": "XMGlobal-MT5 9",
             "password": "readonly-secret",
+            "terminalPath": r"D:\Mock-MT5\terminal64.exe",
         })
 
 
@@ -159,8 +160,11 @@ def test_bridge_registers_multiple_accounts_with_auth(monkeypatch):
     from types import SimpleNamespace
     from fastapi.testclient import TestClient
     from app import main, auth
-    settings = SimpleNamespace(api_token="bridge-test-token", arena_webhook_url="http://127.0.0.1:3000/api/mt5/snapshot", arena_webhook_secret="test-secret", poll_interval_seconds=60, mt5_path="", mt5_timeout_ms=1000)
+    settings = SimpleNamespace(api_token="bridge-test-token", arena_webhook_url="http://127.0.0.1:3000/api/mt5/snapshot", arena_webhook_secret="test-secret", poll_interval_seconds=60, mt5_path="", mt5_timeout_ms=1000, max_concurrent_polls=3, init_stagger_seconds=0.0, provision_retry_seconds=60)
     monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(main, "terminal_path_for_login", lambda login: rf"D:\Mock-MT5\{login}\terminal64.exe")
+    monkeypatch.setattr(main, "start_account_worker", lambda account: None)
+    monkeypatch.setattr(main, "stop_account_worker", lambda account_id: None)
     monkeypatch.setattr(auth, "settings", settings)
     main._accounts.clear()
     main._account_state.clear()
@@ -238,3 +242,85 @@ def test_accounts_poll_concurrently_without_blocking_each_other(monkeypatch):
     assert completion_order == ["fast", "slow"], (
         f"Expected fast account to finish first; got {completion_order}"
     )
+
+
+def test_registration_reports_failed_accounts_instead_of_counting_them(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from app import main, auth
+    settings = SimpleNamespace(api_token="bridge-test-token", arena_webhook_url="http://127.0.0.1:3000/api/mt5/snapshot", arena_webhook_secret="test-secret", poll_interval_seconds=60, mt5_path="", mt5_timeout_ms=1000, max_concurrent_polls=3, init_stagger_seconds=0.0, provision_retry_seconds=60)
+    monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(auth, "settings", settings)
+
+    def fake_path(login):
+        if login == "87654321":
+            raise RuntimeError("unfinished provisioning folder exists")
+        return rf"D:\Mock-MT5\{login}\terminal64.exe"
+
+    monkeypatch.setattr(main, "terminal_path_for_login", fake_path)
+    monkeypatch.setattr(main, "start_account_worker", lambda account: None)
+    monkeypatch.setattr(main, "stop_account_worker", lambda account_id: None)
+    main._accounts.clear(); main._account_state.clear()
+    with TestClient(main.app) as client:
+        body = client.post("/api/mt5/accounts/register", headers={"Authorization": "Bearer bridge-test-token"}, json={"accounts": [
+            {"accountId": "ok", "login": "12345678", "server": "XMGlobal-MT5 9", "password": "readonly-pass-1"},
+            {"accountId": "bad", "login": "87654321", "server": "XMGlobal-MT5 9", "password": "readonly-pass-2"},
+        ]}).json()
+    assert body["registered"] == 1 and body["total"] == 2
+    assert [f["accountId"] for f in body["failed"]] == ["bad"]
+    main._accounts.clear(); main._account_state.clear()
+
+
+def test_failed_provisioning_is_retried_and_recovers(monkeypatch):
+    from types import SimpleNamespace
+    from app import main
+    monkeypatch.setattr(main, "settings", SimpleNamespace(provision_retry_seconds=60))
+    main._next_provision_retry.clear()
+    calls = {"n": 0}
+
+    def flaky(login):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("template busy")
+        return r"D:\Mock-MT5\terminal64.exe"
+
+    started = []
+    monkeypatch.setattr(main, "terminal_path_for_login", flaky)
+    monkeypatch.setattr(main, "start_account_worker", lambda account: started.append(account["accountId"]))
+    monkeypatch.setattr(main, "stop_account_worker", lambda account_id: None)
+    account = {"accountId": "a1", "login": "12345678", "server": "S", "password": "pw-123456"}
+    main._accounts.clear(); main._accounts["a1"] = account
+    assert main._retry_provisioning("a1", account) == "template busy"
+    assert "terminalPath" not in account
+    # not due yet -> no second attempt
+    assert main._retry_provisioning("a1", account) is None and calls["n"] == 1
+    main._next_provision_retry["a1"] = 0
+    assert main._retry_provisioning("a1", account) is None
+    assert account["terminalPath"].endswith("terminal64.exe") and started == ["a1"]
+    main._accounts.clear(); main._next_provision_retry.clear(); main._account_state.clear()
+
+
+def test_never_synced_accounts_start_staggered(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app import main
+
+    starts = []
+    async def fake_poll_one(account_id, account, semaphore, start_delay=0.0):
+        starts.append((account_id, start_delay))
+        main._stop_event.set()
+
+    monkeypatch.setattr(main, "settings", SimpleNamespace(arena_webhook_url="http://x", arena_webhook_secret="s", poll_interval_seconds=5, max_concurrent_polls=3, init_stagger_seconds=8.0, provision_retry_seconds=60))
+    monkeypatch.setattr(main, "_poll_one_account", fake_poll_one)
+    main._accounts.clear(); main._account_state.clear()
+    for i in range(3):
+        main._accounts[f"a{i}"] = {"accountId": f"a{i}", "login": str(10000000 + i), "terminalPath": "fake"}
+    main._account_state["a1"] = {"lastSyncAt": "2026-01-01T00:00:00Z"}  # already synced -> no delay
+
+    async def run():
+        main._stop_event = asyncio.Event()
+        await main._poll_loop()
+    asyncio.run(run())
+    delays = dict(starts)
+    assert delays == {"a0": 0.0, "a1": 0.0, "a2": 8.0}
+    main._accounts.clear(); main._account_state.clear()

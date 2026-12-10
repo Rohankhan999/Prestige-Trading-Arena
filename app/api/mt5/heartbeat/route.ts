@@ -9,6 +9,8 @@ export async function POST(req:NextRequest){
  if(!account||account.accountLogin!==String(body.accountLogin)||String(account.server||"").trim().toLowerCase()!==String(body.server).trim().toLowerCase())return NextResponse.json({error:"Account identity mismatch"},{status:404});
  await db.tradingAccount.update({where:{id:account.id},data:{status:"DATA_UNAVAILABLE"}});
  const existing=await db.adminAlert.findFirst({where:{type:"MT5_CONNECTION_ERROR",userId:account.userId,resolved:false}});
- if(!existing)await db.adminAlert.create({data:{type:"MT5_CONNECTION_ERROR",userId:account.userId,message:`MT5 connection unavailable for ${account.accountLogin}: ${String(body.error||"Unknown bridge error").slice(0,240)}`}});
+ const message=`MT5 connection unavailable for ${account.accountLogin}: ${String(body.error||"Unknown bridge error").slice(0,240)}`;
+ if(!existing)await db.adminAlert.create({data:{type:"MT5_CONNECTION_ERROR",userId:account.userId,message}});
+ else if(existing.message!==message)await db.adminAlert.update({where:{id:existing.id},data:{message}});
  return NextResponse.json({ok:true});
 }

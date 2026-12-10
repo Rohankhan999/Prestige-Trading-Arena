@@ -11,6 +11,9 @@ from typing import Any
 from .config import settings
 from .terminal_supervisor import launch_owned_terminal, stop_owned_terminal
 
+_IPC_RETRY_DELAYS_SECONDS = (3, 5)
+_INITIALIZE_ATTEMPTS = len(_IPC_RETRY_DELAYS_SECONDS) + 1
+
 
 class MT5Unavailable(RuntimeError):
     pass
@@ -83,16 +86,16 @@ def _initialize_mt5_session(account: dict[str, Any], mt5) -> None:
         "password": str(account["password"]),
         "server": str(account["server"]),
         "timeout": settings.mt5_timeout_ms,
+        "portable": bool(str(account.get("terminalPath") or "").strip()),
     }
 
     retryable_ipc_codes = {-10005, -10001}
-    delays = (3, 5)
     last_error = None
 
-    for attempt in range(3):
+    for attempt in range(_INITIALIZE_ATTEMPTS):
         started = time.perf_counter()
         print(
-            f"[MT5-DIAG] initialize START attempt={attempt + 1}/3 "
+            f"[MT5-DIAG] initialize START attempt={attempt + 1}/{_INITIALIZE_ATTEMPTS} "
             f"account={account['login']} server={account['server']}",
             flush=True,
         )
@@ -138,7 +141,7 @@ def _initialize_mt5_session(account: dict[str, Any], mt5) -> None:
             flush=True,
         )
 
-        if error_code not in retryable_ipc_codes or attempt == 2:
+        if error_code not in retryable_ipc_codes or attempt == _INITIALIZE_ATTEMPTS - 1:
             raise MT5Unavailable(
                 f"MT5 login failed for account {account['login']}: "
                 f"{last_error}"
@@ -149,7 +152,7 @@ def _initialize_mt5_session(account: dict[str, Any], mt5) -> None:
         except Exception:
             pass
 
-        time.sleep(delays[attempt])
+        time.sleep(_IPC_RETRY_DELAYS_SECONDS[attempt])
 
     raise MT5Unavailable(
         f"MT5 IPC initialization failed for account "
@@ -676,9 +679,14 @@ def poll_account(account):
                 "account": account,
             })
 
+            # Give the worker time to return the actual MT5 error after all retries.
+            initialize_budget = (
+                _INITIALIZE_ATTEMPTS * settings.mt5_timeout_ms / 1000
+                + sum(_IPC_RETRY_DELAYS_SECONDS)
+            )
             timeout_seconds = max(
                 120,
-                settings.mt5_timeout_ms / 1000 + 30,
+                initialize_budget + 30,
             )
 
             response = worker["response_queue"].get(

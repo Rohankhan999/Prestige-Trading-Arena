@@ -1,6 +1,8 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
+import { finalizeCompetition } from "@/lib/competition";
+import { isFresh, pkDayKey, staleAfterMs } from "@/lib/risk";
 
 const allowed = ["DRAFT", "ACTIVE", "COMPLETED", "CANCELLED"] as const;
 export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
@@ -25,21 +27,24 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     if (current.participants.length === 0) return NextResponse.json({ error: "Add at least one participant before activating this competition." }, { status: 400 });
     const notReady = current.participants.filter(p => !p.user.account || p.user.account.status !== "CONNECTED" || Math.abs(p.user.account.balance-current.startingBalance)>0.01 || p.user.account.leverage!==current.leverage);
     if (notReady.length) return NextResponse.json({ error: `All participants must have a connected XM Demo account with balance ${current.startingBalance} and leverage 1:${current.leverage}. Not ready: ${notReady.map(p=>p.user.username).join(", ")}` }, { status: 409 });
+    const unpaid = current.participants.filter(p => p.paymentStatus !== "PAID");
+    if (unpaid.length) return NextResponse.json({ error: `Entry fee not marked PAID for: ${unpaid.map(p=>p.user.username).join(", ")}. Mark them paid or remove them before activating.` }, { status: 409 });
+    const activationNow = new Date();
+    const staleAccounts = current.participants.filter(p => !isFresh(p.user.account?.lastSyncAt, activationNow));
+    if (staleAccounts.length) return NextResponse.json({ error: `MT5 data is older than ${Math.round(staleAfterMs()/60000)} minutes for: ${staleAccounts.map(p=>p.user.username).join(", ")}. Check the bridge and sync again, then activate (starting equity must be fresh).` }, { status: 409 });
     const alreadyActive = await db.competitionParticipant.findFirst({where:{userId:{in:current.participants.map(p=>p.userId)},status:"REGISTERED",competition:{status:"ACTIVE"}}});
     if (alreadyActive) return NextResponse.json({error:"A participant is already registered in another active competition. Finish that competition before starting this one."},{status:409});
-    const today = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Karachi",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+    const today = pkDayKey();
     await db.$transaction([
       ...current.participants.map(p=>db.competitionParticipant.update({where:{id:p.id},data:{startingEquity:p.user.account!.equity,endingEquity:null,returnPct:0,rank:null,qualification:"QUALIFIED",disqualifiedAt:null,disqualificationReason:null}})),
       ...current.participants.map(p=>db.tradingAccount.update({where:{id:p.user.account!.id},data:{peakEquity:p.user.account!.equity,dayStartEquity:p.user.account!.equity,dayKey:today,dailyDdPct:0,maxDdPct:0,qualification:"QUALIFIED",disqualifiedAt:null,disqualificationReason:null}}))
     ]);
   }
-  const updated = await db.competition.update({ where: { id }, data: { status: status as any } });
   if (status === "COMPLETED") {
-    const entries = await db.competitionParticipant.findMany({where:{competitionId:id,status:"REGISTERED"},include:{user:{include:{account:true}}}});
-    const now=new Date();
-    const ranked = entries.map(p=>{const account=p.user.account;const fresh=!!account?.lastSyncAt&&now.getTime()-account.lastSyncAt.getTime()<300000;const qualification: "DISQUALIFIED" | "QUALIFIED" | "DATA_UNAVAILABLE" = p.qualification==="DISQUALIFIED"?"DISQUALIFIED":fresh&&p.qualification==="QUALIFIED"?"QUALIFIED":"DATA_UNAVAILABLE";const endingEquity=account?.equity??p.startingEquity??current.startingBalance;return {id:p.id,endingEquity,qualification,returnPct:p.startingEquity&&p.startingEquity>0?((endingEquity-p.startingEquity)/p.startingEquity)*100:0};}).sort((a,b)=>b.returnPct-a.returnPct);
-    const qualified=ranked.filter(p=>p.qualification==="QUALIFIED");
-    await db.$transaction(ranked.map(p=>db.competitionParticipant.update({where:{id:p.id},data:{endingEquity:p.endingEquity,returnPct:p.returnPct,qualification:p.qualification,rank:p.qualification!=="QUALIFIED"?null:qualified.filter(x=>x.returnPct>p.returnPct).length+1}})));
+    await finalizeCompetition(id);
+    const completed = await db.competition.findUnique({ where: { id } });
+    return NextResponse.json({ competition: completed });
   }
+  const updated = await db.competition.update({ where: { id }, data: { status: status as any } });
   return NextResponse.json({ competition: updated });
 }

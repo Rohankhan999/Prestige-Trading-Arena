@@ -1,6 +1,7 @@
 ﻿import {getSession} from "@/lib/auth";
 import {redirect} from "next/navigation";
 import {db} from "@/lib/db";
+import {isFresh,prizeForRank} from "@/lib/risk";
 import ArenaWorkspace from "@/components/arena-workspace";
 export const dynamic = "force-dynamic";
 export default async function ParticipantDashboard(){
@@ -9,13 +10,15 @@ export default async function ParticipantDashboard(){
  if(user.mustChangePassword) redirect("/change-password");
  if(user.role==="ADMIN") redirect("/admin");
  if(user.role==="MANAGER") redirect("/manager");
- const [account,payment,snapshots,trades]=await Promise.all([
+ const [account,payment,snapshots,trades,registration]=await Promise.all([
   db.tradingAccount.findUnique({where:{userId:user.id},select:{id:true,broker:true,platform:true,accountLogin:true,status:true,lastSyncAt:true,balance:true,equity:true,floatingPnl:true,margin:true,freeMargin:true,leverage:true,currency:true,openPositions:true,qualification:true,profit:true,totalTrades:true,wins:true,dailyDdPct:true,maxDdPct:true,positions:true}}),
   db.payment.findUnique({where:{userId:user.id}}),
   db.equitySnapshot.findMany({where:{userId:user.id},orderBy:{recordedAt:"desc"},take:20}),
   db.trade.findMany({where:{userId:user.id,closedAt:{not:null}},orderBy:{closedAt:"desc"}}),
+  db.competitionParticipant.findFirst({where:{userId:user.id,status:"REGISTERED",competition:{status:{in:["ACTIVE","COMPLETED"]}}},orderBy:{competition:{startAt:"desc"}},include:{competition:{select:{name:true,status:true,startAt:true,endAt:true,dailyDdPct:true,maxDdPct:true}}}}),
  ]);
- const fresh=account?.status==="CONNECTED"&&account.lastSyncAt&&Date.now()-new Date(account.lastSyncAt).getTime()<180000;
+ const fresh=account?.status==="CONNECTED"&&isFresh(account.lastSyncAt,new Date());
+ const entry=registration?{name:registration.competition.name,status:registration.competition.status,startAt:registration.competition.startAt,endAt:registration.competition.endAt,dailyDdPct:registration.competition.dailyDdPct,maxDdPct:registration.competition.maxDdPct,qualification:registration.qualification,disqualificationReason:registration.disqualificationReason,rank:registration.rank,returnPct:registration.returnPct,prize:registration.competition.status==="COMPLETED"&&registration.qualification==="QUALIFIED"?prizeForRank(registration.rank):0}:null;
  const displayAccount=account?{...account,status:fresh?"CONNECTED":"DATA_UNAVAILABLE"}:null;
- return <ArenaWorkspace role="PARTICIPANT" userName={user.name} username={user.username} participantData={{account:displayAccount,payment,snapshots,trades}}/>;
+ return <ArenaWorkspace role="PARTICIPANT" userName={user.name} username={user.username} participantData={{account:displayAccount,payment,snapshots,trades,entry}}/>;
 }

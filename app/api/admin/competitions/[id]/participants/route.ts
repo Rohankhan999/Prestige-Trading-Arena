@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
+import { maxParticipants } from "@/lib/risk";
 
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const actor = await getSession();
@@ -14,7 +15,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   if (competition.status !== "DRAFT") return NextResponse.json({ error: "Participants can only be added while the competition is in DRAFT. Registration is locked after activation." }, { status: 409 });
   const users = await db.user.findMany({ where: { id: { in: userIds }, role: "PARTICIPANT", active: true }, select: { id: true } });
   if (users.length !== userIds.length) return NextResponse.json({ error: "One or more selected participants are invalid or inactive." }, { status: 400 });
-  const result = await db.$transaction(userIds.map((userId: string) => db.competitionParticipant.upsert({
+  const existing = await db.competitionParticipant.findMany({ where: { competitionId: id } });
+  const alreadyRegistered = new Set(existing.filter(r => r.status === "REGISTERED").map(r => r.userId));
+  const newlyAdded = userIds.filter((userId: string) => !alreadyRegistered.has(userId));
+  const limit = maxParticipants();
+  if (alreadyRegistered.size + newlyAdded.length > limit) return NextResponse.json({ error: `A competition can have at most ${limit} participants (currently ${alreadyRegistered.size}).` }, { status: 409 });
+  // Participants who are already registered keep their payment status; only new or re-added ones start UNPAID.
+  const result = await db.$transaction(newlyAdded.map((userId: string) => db.competitionParticipant.upsert({
     where: { competitionId_userId: { competitionId: id, userId } },
     create: { competitionId: id, userId, status: "REGISTERED", paymentStatus: "UNPAID", entryFee: competition.entryFee },
     update: { status: "REGISTERED", paymentStatus: "UNPAID", entryFee: competition.entryFee, removedAt: null },

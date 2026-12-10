@@ -23,6 +23,7 @@ class FakeMT5:
         return True
 
     def initialize(self, *args, **kwargs):
+        assert kwargs["portable"] is True
         self.initialize_calls += 1
         return True
 
