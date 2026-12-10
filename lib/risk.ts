@@ -7,8 +7,6 @@ export const DEFAULT_MAX_DD_PCT = 30;
 export const PRIZES_USD = [150, 100, 50] as const;
 /** Hard cap on participants per competition (override with MAX_PARTICIPANTS_PER_COMPETITION). */
 export const DEFAULT_MAX_PARTICIPANTS = 30;
-/** When a new trading day starts, the last equity seen is used as the day's opening equity if it is at most this old. */
-export const DAY_ROLLOVER_CARRY_MS = 6 * 60 * 60 * 1000;
 
 export type Qualification = "QUALIFIED" | "DISQUALIFIED" | "DATA_UNAVAILABLE";
 
@@ -24,7 +22,7 @@ export function staleAfterMs(): number {
 }
 
 export function isFresh(lastSyncAt: Date | null | undefined, reference: Date, maxAgeMs = staleAfterMs()): boolean {
-  return !!lastSyncAt && reference.getTime() - lastSyncAt.getTime() <= maxAgeMs;
+  return !!lastSyncAt && lastSyncAt <= reference && reference.getTime() - lastSyncAt.getTime() <= maxAgeMs;
 }
 
 export function pkDayKey(date = new Date()) {
@@ -49,7 +47,7 @@ export function evaluateDrawdown(input: {
  * Opening equity for the current trading day (Asia/Karachi calendar day).
  * - Same day as the stored value: keep it.
  * - First snapshot of a new day: use the last equity seen before rollover (so a loss that
- *   happened before the bridge's first report of the day still counts), if that reading is recent.
+ *   happened before the bridge's first report of the day still counts).
  * - Otherwise fall back to the current equity.
  */
 export function resolveDayStart(i: {
@@ -58,7 +56,7 @@ export function resolveDayStart(i: {
 }): number {
   if (i.storedDayKey === i.todayKey) return i.storedDayStart;
   if (i.previousEquity != null && i.previousEquity > 0 && i.previousSyncAt
-    && i.now.getTime() - i.previousSyncAt.getTime() <= DAY_ROLLOVER_CARRY_MS) return i.previousEquity;
+    && i.previousSyncAt <= i.now && pkDayKey(i.previousSyncAt) !== i.todayKey) return i.previousEquity;
   return i.currentEquity;
 }
 
@@ -85,10 +83,10 @@ export function settleParticipant(i: {
   lastEquity: number | null; lastEquityAt: Date | null; cutoff: Date; maxAgeMs?: number;
 }): { qualification: Qualification; endingEquity: number; returnPct: number } {
   const start = i.startingEquity ?? i.fallbackStart;
-  const endingEquity = i.lastEquity ?? start;
+  const endingEquity = i.lastEquityAt && i.lastEquityAt <= i.cutoff ? i.lastEquity ?? start : start;
   let qualification: Qualification;
   if (i.qualification === "DISQUALIFIED") qualification = "DISQUALIFIED";
   else if (i.qualification === "QUALIFIED" && i.lastEquity != null && isFresh(i.lastEquityAt, i.cutoff, i.maxAgeMs)) qualification = "QUALIFIED";
   else qualification = "DATA_UNAVAILABLE";
-  return { qualification, endingEquity, returnPct: returnPct(i.startingEquity, endingEquity) };
+  return { qualification, endingEquity, returnPct: returnPct(start, endingEquity) };
 }

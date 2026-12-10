@@ -219,18 +219,23 @@ def test_accounts_poll_concurrently_without_blocking_each_other(monkeypatch):
         monkeypatch.setattr(main, "_send_heartbeat", fake_send_heartbeat)
         monkeypatch.setattr(main, "_set_account_state", fake_set_account_state)
 
+        accounts = {
+            "account-slow": {"login": "slow", "terminalPath": "fake"},
+            "account-fast": {"login": "fast", "terminalPath": "fake"},
+        }
+        monkeypatch.setattr(main, "_accounts", accounts)
         semaphore = asyncio.Semaphore(2)
 
         await asyncio.wait_for(
             asyncio.gather(
                 main._poll_one_account(
                     "account-slow",
-                    {"login": "slow", "terminalPath": "fake"},
+                    accounts["account-slow"],
                     semaphore,
                 ),
                 main._poll_one_account(
                     "account-fast",
-                    {"login": "fast", "terminalPath": "fake"},
+                    accounts["account-fast"],
                     semaphore,
                 ),
             ),
@@ -324,3 +329,99 @@ def test_never_synced_accounts_start_staggered(monkeypatch):
     delays = dict(starts)
     assert delays == {"a0": 0.0, "a1": 0.0, "a2": 8.0}
     main._accounts.clear(); main._account_state.clear()
+
+
+def test_deferred_sync_queues_terminal_without_copying_in_request(monkeypatch):
+    from app import main
+
+    settings = SimpleNamespace(
+        arena_webhook_url="http://localhost/api/mt5/snapshot",
+        arena_webhook_secret="test",
+        poll_interval_seconds=15,
+        provision_retry_seconds=60,
+    )
+    monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(main, "_accounts", {})
+    monkeypatch.setattr(main, "_account_state", {})
+    monkeypatch.setattr(main, "_next_provision_retry", {})
+    monkeypatch.setattr(main, "stop_account_worker", lambda account_id: None)
+    monkeypatch.setattr(main, "start_account_worker", lambda account: None)
+    copied = []
+    monkeypatch.setattr(main, "terminal_path_for_login", lambda login: copied.append(login) or "terminal64.exe")
+
+    payload = main.RegisterPayload(deferProvisioning=True, accounts=[
+        main.AccountRegistration(accountId="a1", login="12345678", server="demo", password="test-pass")
+    ])
+    response = main.register_accounts(payload)
+    assert (response["registered"], response["queued"], response["total"]) == (0, 1, 1)
+    assert copied == []
+    assert main._retry_provisioning("a1", main._accounts["a1"]) is None
+    assert copied == ["12345678"]
+    assert main.register_accounts(payload)["registered"] == 1
+    assert copied == ["12345678"]
+
+
+def test_slow_account_does_not_delay_next_healthy_poll(monkeypatch):
+    import asyncio
+    from app import main
+
+    settings = SimpleNamespace(
+        arena_webhook_url="http://localhost/api/mt5/snapshot",
+        arena_webhook_secret="test",
+        poll_interval_seconds=0.01,
+        max_concurrent_polls=2,
+        init_stagger_seconds=0,
+    )
+    calls = {"slow": 0, "fast": 0}
+    monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(main, "_accounts", {
+        "slow": {"terminalPath": "slow"}, "fast": {"terminalPath": "fast"}
+    })
+
+    async def fake_poll(account_id, account, semaphore, delay):
+        calls[account_id] += 1
+        if account_id == "slow":
+            await asyncio.sleep(5)
+        elif calls["fast"] == 2:
+            main._stop_event.set()
+
+    monkeypatch.setattr(main, "_poll_one_account", fake_poll)
+
+    async def run():
+        monkeypatch.setattr(main, "_stop_event", asyncio.Event())
+        await asyncio.wait_for(main._poll_loop(), timeout=1)
+
+    asyncio.run(run())
+    assert calls == {"slow": 1, "fast": 2}
+
+
+def test_startup_restore_authenticates_and_queues_accounts(monkeypatch):
+    import asyncio
+    import httpx
+    from app import main
+
+    settings = SimpleNamespace(
+        arena_webhook_url="https://arena.example/api/mt5/snapshot",
+        arena_webhook_secret="webhook-test",
+        api_token="bridge-test",
+        poll_interval_seconds=15,
+    )
+    monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(main, "_accounts", {})
+    monkeypatch.setattr(main, "_account_state", {})
+    monkeypatch.setattr(main, "_next_provision_retry", {})
+    monkeypatch.setattr(main, "stop_account_worker", lambda account_id: None)
+    client = httpx.AsyncClient
+
+    def handle(request):
+        assert str(request.url) == "https://arena.example/api/mt5/accounts"
+        assert request.headers["authorization"] == "Bearer bridge-test"
+        assert request.headers["x-mt5-bridge-secret"] == "webhook-test"
+        return httpx.Response(200, json={"accounts": [
+            {"accountId": "a1", "login": "12345678", "server": "demo", "password": "test-pass"}
+        ]})
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    assert asyncio.run(main._restore_accounts()) is True
+    assert main.accounts_status()["total"] == 1
+    assert main.accounts_status()["registered"] == 0

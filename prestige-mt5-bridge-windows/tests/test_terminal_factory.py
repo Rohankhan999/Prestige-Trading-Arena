@@ -81,3 +81,17 @@ def test_existing_incomplete_terminal_is_not_overwritten(tmp_path, monkeypatch):
         factory.terminal_path_for_login("9999999998")
 
     assert marker.read_text(encoding="utf-8") == "preserve"
+
+
+def test_abandoned_staging_does_not_block_new_terminal(tmp_path, monkeypatch):
+    template = make_template(tmp_path)
+    accounts_root = tmp_path / "accounts"
+    configure_factory(monkeypatch, template, accounts_root)
+
+    old_stage = accounts_root / "9999999999" / "Terminal.provisioning"
+    old_stage.mkdir(parents=True)
+    marker = old_stage / "keep.txt"
+    marker.write_text("preserve", encoding="utf-8")
+
+    assert factory.Path(factory.terminal_path_for_login("9999999999")).is_file()
+    assert marker.read_text(encoding="utf-8") == "preserve"

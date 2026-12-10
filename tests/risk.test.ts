@@ -32,13 +32,13 @@ test("day start: same day keeps stored value", () => {
 });
 
 test("day start: new day carries last equity so overnight losses are not hidden", () => {
-  const v = resolveDayStart({ storedDayKey: "2026-12-09", storedDayStart: 1000, todayKey: "2026-12-10", currentEquity: 800, previousEquity: 980, previousSyncAt: T("2026-12-09T20:00:00Z"), now: T("2026-12-09T22:00:00Z") });
+  const v = resolveDayStart({ storedDayKey: "2026-12-09", storedDayStart: 1000, todayKey: "2026-12-10", currentEquity: 800, previousEquity: 980, previousSyncAt: T("2026-12-09T18:30:00Z"), now: T("2026-12-09T22:00:00Z") });
   assert.equal(v, 980);
 });
 
-test("day start: stale previous reading falls back to current equity", () => {
+test("day start: long outage carries the last observed equity", () => {
   const v = resolveDayStart({ storedDayKey: "2026-12-05", storedDayStart: 1000, todayKey: "2026-12-10", currentEquity: 800, previousEquity: 980, previousSyncAt: T("2026-12-05T20:00:00Z"), now: T("2026-12-10T08:00:00Z") });
-  assert.equal(v, 800);
+  assert.equal(v, 980);
 });
 
 test("settle: equity after the cutoff is ignored and stale/missing data is unavailable", () => {
@@ -47,6 +47,8 @@ test("settle: equity after the cutoff is ignored and stale/missing data is unava
   assert.equal(good.qualification, "QUALIFIED"); assert.equal(good.returnPct, 20);
   const stale = settleParticipant({ qualification: "QUALIFIED", startingEquity: 1000, fallbackStart: 1000, lastEquity: 1200, lastEquityAt: T("2026-12-16T23:40:00Z"), cutoff });
   assert.equal(stale.qualification, "DATA_UNAVAILABLE");
+  const late = settleParticipant({ qualification: "QUALIFIED", startingEquity: 1000, fallbackStart: 1000, lastEquity: 1800, lastEquityAt: T("2026-12-17T00:00:01Z"), cutoff });
+  assert.equal(late.qualification, "DATA_UNAVAILABLE"); assert.equal(late.endingEquity, 1000);
   const none = settleParticipant({ qualification: "QUALIFIED", startingEquity: 1000, fallbackStart: 1000, lastEquity: null, lastEquityAt: null, cutoff });
   assert.equal(none.qualification, "DATA_UNAVAILABLE"); assert.equal(none.returnPct, 0);
   const dq = settleParticipant({ qualification: "DISQUALIFIED", startingEquity: 1000, fallbackStart: 1000, lastEquity: 500, lastEquityAt: T("2026-12-10T00:00:00Z"), cutoff });

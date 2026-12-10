@@ -1,3 +1,4 @@
+import type {Prisma} from "@prisma/client";
 import {db} from "@/lib/db";
 import {staleAfterMs} from "@/lib/risk";
 
@@ -18,29 +19,34 @@ export async function sweepStaleAccounts(now=new Date(),force=false){
  lastSweepAt=now.getTime();
  const cutoff=new Date(now.getTime()-staleAfterMs());
  const regs=await db.competitionParticipant.findMany({
-  where:{status:"REGISTERED",competition:{status:"ACTIVE",startAt:{lte:now}},user:{account:{OR:[{lastSyncAt:null},{lastSyncAt:{lt:cutoff}}]}}},
+  where:{status:"REGISTERED",competition:{status:"ACTIVE",startAt:{lte:now},endAt:{gt:now}},user:{account:{OR:[{lastSyncAt:null},{lastSyncAt:{lt:cutoff}}]}}},
   select:{userId:true,user:{select:{username:true,account:{select:{id:true,accountLogin:true,lastSyncAt:true,status:true}}}}}
  });
  let flagged=0;
  for(const reg of regs){
   const account=reg.user.account;
   if(!account)continue;
-  if(account.status==="CONNECTED")await db.tradingAccount.update({where:{id:account.id},data:{status:"DATA_UNAVAILABLE"}});
-  const existing=await db.adminAlert.findFirst({where:{type:"STALE_DATA",userId:reg.userId,resolved:false}});
-  if(!existing){
-   const minutes=account.lastSyncAt?Math.round((now.getTime()-account.lastSyncAt.getTime())/60000):null;
-   await db.adminAlert.create({data:{type:"STALE_DATA",userId:reg.userId,message:`No MT5 data from ${account.accountLogin} (${reg.user.username}) ${minutes===null?"since registration":`for ${minutes} min`}. The account is treated as unavailable until the bridge reports again.`}});
-   flagged++;
-  }
+  flagged+=await db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "TradingAccount" WHERE id=${account.id} FOR UPDATE`;
+   const current=await tx.tradingAccount.findUnique({where:{id:account.id},select:{lastSyncAt:true,status:true}});
+   if(!current||(current.lastSyncAt&&current.lastSyncAt>=cutoff))return 0;
+   if(current.status==="CONNECTED")await tx.tradingAccount.update({where:{id:account.id},data:{status:"DATA_UNAVAILABLE"}});
+   const existing=await tx.adminAlert.findFirst({where:{type:"STALE_DATA",userId:reg.userId,resolved:false}});
+   if(existing)return 0;
+   const minutes=current.lastSyncAt?Math.round((now.getTime()-current.lastSyncAt.getTime())/60000):null;
+   await tx.adminAlert.create({data:{type:"STALE_DATA",userId:reg.userId,message:`No MT5 data from ${account.accountLogin} (${reg.user.username}) ${minutes===null?"since registration":`for ${minutes} min`}. The account is treated as unavailable until the bridge reports again.`}});
+   return 1;
+  });
  }
  if(now.getTime()-lastPruneAt>PRUNE_EVERY_MS){
   lastPruneAt=now.getTime();
+  await db.loginAttemptLimit.deleteMany({where:{resetAt:{lt:now}}});
   await db.equitySnapshot.deleteMany({where:{recordedAt:{lt:new Date(now.getTime()-SNAPSHOT_RETENTION_MS)}}});
  }
  return flagged;
 }
 
 /** Called when a good snapshot arrives: connection/stale alerts for that participant no longer apply. */
-export async function resolveConnectionAlerts(userId:string){
- await db.adminAlert.updateMany({where:{userId,resolved:false,type:{in:["MT5_CONNECTION_ERROR","STALE_DATA"]}},data:{resolved:true}});
+export async function resolveConnectionAlerts(userId:string,tx:Prisma.TransactionClient=db){
+ await tx.adminAlert.updateMany({where:{userId,resolved:false,type:{in:["MT5_CONNECTION_ERROR","STALE_DATA"]}},data:{resolved:true}});
 }

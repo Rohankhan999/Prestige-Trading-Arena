@@ -1,7 +1,7 @@
 ﻿import {getSession} from "@/lib/auth";
 import {redirect} from "next/navigation";
 import {db} from "@/lib/db";
-import {isFresh,prizeForRank} from "@/lib/risk";
+import {isFresh,prizeForRank,staleAfterMs} from "@/lib/risk";
 import ArenaWorkspace from "@/components/arena-workspace";
 export const dynamic = "force-dynamic";
 export default async function ParticipantDashboard(){
@@ -20,5 +20,5 @@ export default async function ParticipantDashboard(){
  const fresh=account?.status==="CONNECTED"&&isFresh(account.lastSyncAt,new Date());
  const entry=registration?{name:registration.competition.name,status:registration.competition.status,startAt:registration.competition.startAt,endAt:registration.competition.endAt,dailyDdPct:registration.competition.dailyDdPct,maxDdPct:registration.competition.maxDdPct,qualification:registration.qualification,disqualificationReason:registration.disqualificationReason,rank:registration.rank,returnPct:registration.returnPct,prize:registration.competition.status==="COMPLETED"&&registration.qualification==="QUALIFIED"?prizeForRank(registration.rank):0}:null;
  const displayAccount=account?{...account,status:fresh?"CONNECTED":"DATA_UNAVAILABLE"}:null;
- return <ArenaWorkspace role="PARTICIPANT" userName={user.name} username={user.username} participantData={{account:displayAccount,payment,snapshots,trades,entry}}/>;
+ return <ArenaWorkspace staleMs={staleAfterMs()} role="PARTICIPANT" userName={user.name} username={user.username} participantData={{account:displayAccount,payment,snapshots,trades,entry}}/>;
 }

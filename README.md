@@ -38,9 +38,9 @@ This package is a **local integration release candidate**, not a claim of public
 6. Run these commands in the Arena project folder:
 
    ```powershell
-   npm install
+   npm ci
    npx prisma generate
-   npx prisma db push
+   npx prisma migrate deploy
    npm run dev
    ```
 
@@ -60,7 +60,7 @@ Data lives in your Neon PostgreSQL database. Use Neon's own branching/backups be
    - `ARENA_WEBHOOK_SECRET`: exactly the same value as Arena's `MT5_WEBHOOK_SECRET`.
    - `POLL_INTERVAL_SECONDS=15` (this is the pause after each full polling cycle, not a guaranteed 15-second per-account refresh).
 4. Run `run.bat` again and leave its window open. Uvicorn listens on `127.0.0.1:8000`.
-5. In Arena Admin → **XM MT5 Monitor**, click **Sync all accounts to bridge**. This registers all participant XM Demo accounts with the bridge. After restarting Uvicorn, click this button again because the bridge's active account list is held in memory.
+5. In Arena Admin → **XM MT5 Monitor**, click **Sync all accounts to bridge**. This registers all participant XM Demo accounts with the bridge. After restarting Uvicorn, sync again unless automatic account restoration is enabled.
 6. Wait for the first poll. Terminals for accounts that have never connected are started one after another (see `MT5_INIT_STAGGER_SECONDS`). The first successful snapshot changes account status to CONNECTED. If login, server, investor password, terminal, or webhook is wrong, the account remains DATA_UNAVAILABLE and an alert is raised.
 
 ## Multi-account behavior and limits
@@ -70,7 +70,7 @@ Data lives in your Neon PostgreSQL database. Use Neon's own branching/backups be
 - Per-account snapshots contain balance, equity, floating P/L, margin, free margin, leverage, currency, open position details, and closed-deal totals for the recent 90-day history.
 - Each account's terminal copy is owned by the bridge. Do not open or trade in those terminal copies manually while the bridge is running.
 - Total cycle duration depends on account count, terminal initialization time and broker/network response. Increase the interval for a large participant list.
-- The bridge keeps the registered credential list in memory and does not persist it to a plaintext file. Re-register after a bridge restart.
+- The bridge keeps the registered credential list in memory and does not persist it to a plaintext file. Use automatic startup restoration or re-register after a restart.
 - Investor password must be accepted for read-only login by XM. If XM does not permit the provided password/server combination, the account will not connect.
 
 ## Competition rules
@@ -87,25 +87,22 @@ Data lives in your Neon PostgreSQL database. Use Neon's own branching/backups be
 - Do not send `.env`, MT5 investor passwords, or API tokens in chat.
 - Arena encrypts stored investor passwords using AES-256-GCM. Back up the 64-character `MT5_CREDENTIALS_KEY` securely and keep it stable.
 - The bridge binds to localhost by default. Do not expose port 8000 directly to the public internet. If Arena and bridge are on separate machines, use a private VPN or TLS reverse proxy with firewall allow-listing and change the URLs accordingly.
-- HTTPS, PostgreSQL, server-side rate limiting, formal audit logging, encrypted backups, monitoring, restore drills, load testing, and a security review remain required before public multi-user production deployment.
-
-## Tests performed for this source package
-
-- Python bridge unit/contract tests: `6 passed`.
-- Python bytecode compilation: passed.
-- A real XM MT5 multi-account login/poll was not run in this build environment because it requires the user's Windows terminal and broker credentials.
-- The Next.js dependency install/build could not be completed in this environment because the npm registry install timed out. Run the Arena setup commands above on the Windows PC; report any exact error for a targeted fix.
+- HTTPS, PostgreSQL, formal audit logging, encrypted backups, monitoring, restore drills, load testing, and a security review remain required before public multi-user production deployment.
 
 ## Risk engine (what is enforced and when)
 
 - Drawdown is measured on **equity**, so floating losses count. Daily drawdown is measured from the day's opening equity (Asia/Karachi calendar day); maximum drawdown is trailing, measured from the highest equity reached. Touching either limit disqualifies the participant, and the disqualification is permanent for that competition.
-- Opening equity of a new day is the last equity seen before midnight (if it is at most 6 hours old), so a loss that happened before the bridge's first report of the day is not hidden.
-- Competition end: the result is frozen from the last recorded equity at or before the end time. Trading after the end time cannot change rankings or cause a disqualification.
+- Opening equity of a new day is the last observed equity before midnight, so a loss that happened before the bridge's first report of the day is not hidden.
+- Competition end: the result is frozen from the latest accepted equity at or before the end time. Trading after the end time cannot change rankings or cause a disqualification.
 - If a participant's account stops reporting for more than `MT5_STALE_MINUTES` (default 5), it is shown as DATA_UNAVAILABLE and an admin alert is raised. This never disqualifies anyone. The alert closes itself when data resumes.
 - A participant whose last recorded equity before the end time is older than that window is not ranked (DATA_UNAVAILABLE).
 - Activation requires: 7-day range, every participant marked PAID, every account CONNECTED with fresh data (not older than the stale window), correct starting balance and leverage, and no overlap with another active competition. A competition holds at most 30 participants (`MAX_PARTICIPANTS_PER_COMPETITION`).
 - Prizes: 1st $150, 2nd $100, 3rd $50 (shown on the leaderboard, history and participant dashboard). Tied returns share a rank.
 - Leaderboard and history pages require login.
+
+## Maintenance and bridge recovery
+
+See [ENVIRONMENT.md](ENVIRONMENT.md) for the maintenance scheduler, named tunnel and opt-in bridge account restoration. Apply checked-in migrations before starting the updated Arena.
 
 ## Tests
 
@@ -114,5 +111,7 @@ npm test                                # risk engine unit tests
 cd prestige-mt5-bridge-windows
 python -m pytest tests                  # bridge unit tests (no MT5 needed)
 ```
+
+For the database integration test, apply migrations to a fresh PostgreSQL schema named `prestige_integration_<suffix>`, set the Arena bridge and maintenance secrets, then run `npx tsx tests/arena.integration.ts`. The test refuses to run on a populated schema.
 
 The `test_mt5_*.py` files in the bridge root need a real MT5 terminal and are run by hand on the Windows host.

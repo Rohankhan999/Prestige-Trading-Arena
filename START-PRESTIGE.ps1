@@ -5,7 +5,18 @@ $BridgeDir = Join-Path $Root "prestige-mt5-bridge-windows"
 $EnvFile = Join-Path $BridgeDir ".env"
 $RunBat = Join-Path $BridgeDir "run.bat"
 
-$Cloudflared = "C:\Program Files (x86)\cloudflared\cloudflared.exe"
+$Cloudflared = $env:PRESTIGE_CLOUDFLARED_PATH
+if (!$Cloudflared) {
+    $Cloudflared = (Get-Command cloudflared.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+}
+if (!$Cloudflared -and ${env:ProgramFiles(x86)}) {
+    $Cloudflared = Join-Path ${env:ProgramFiles(x86)} "cloudflared\cloudflared.exe"
+}
+$namedTunnel = $env:PRESTIGE_TUNNEL_NAME
+$namedUrl = $env:PRESTIGE_TUNNEL_URL
+if ($namedTunnel -and ($namedTunnel -notmatch '^[A-Za-z0-9_-]+$' -or $namedUrl -notmatch '^https://[A-Za-z0-9.-]+/?$')) {
+    throw "Set a valid PRESTIGE_TUNNEL_NAME and PRESTIGE_TUNNEL_URL for the named tunnel."
+}
 
 Write-Host "`n=== PRESTIGE LOCAL STARTUP ===" -ForegroundColor Cyan
 
@@ -15,7 +26,7 @@ if (!(Test-Path $EnvFile)) {
 if (!(Test-Path $RunBat)) {
     throw "Bridge run.bat missing."
 }
-if (!(Test-Path $Cloudflared)) {
+if (!$Cloudflared -or !(Test-Path -LiteralPath $Cloudflared -PathType Leaf)) {
     throw "Cloudflared executable not found."
 }
 
@@ -78,10 +89,14 @@ if (Test-Path $pidFile) {
 
 Remove-Item $outLog, $errLog -Force -ErrorAction SilentlyContinue
 
-Write-Host "Starting Cloudflare Quick Tunnel..." -ForegroundColor Yellow
+$tunnelArguments = @("tunnel", "--url", "http://127.0.0.1:8000")
+if ($namedTunnel) {
+    $tunnelArguments = @("tunnel", "run", $namedTunnel)
+}
+Write-Host "Starting Cloudflare tunnel..." -ForegroundColor Yellow
 
 $tunnelProcess = Start-Process -FilePath $Cloudflared `
-    -ArgumentList @("tunnel", "--url", "http://127.0.0.1:8000") `
+    -ArgumentList $tunnelArguments `
     -RedirectStandardOutput $outLog `
     -RedirectStandardError $errLog `
     -PassThru
@@ -107,13 +122,18 @@ for ($i = 0; $i -lt 60; $i++) {
         $logs += Get-Content $errLog -Raw -ErrorAction SilentlyContinue
     }
 
+    if ($namedTunnel -and $logs -match 'Registered tunnel connection') {
+        $tunnelUrl = $namedUrl
+        break
+    }
+
     $match = [regex]::Match(
         $logs,
         'https://[a-z0-9-]+\.trycloudflare\.com',
         'IgnoreCase'
     )
 
-    if ($match.Success) {
+    if (!$namedTunnel -and $match.Success) {
         $tunnelUrl = $match.Value
         break
     }

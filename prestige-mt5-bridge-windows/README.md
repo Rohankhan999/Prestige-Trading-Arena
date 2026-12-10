@@ -1,6 +1,6 @@
 # Prestige XM MT5 Multi-Account Read-Only Bridge (Windows)
 
-This bridge polls multiple **XM MT5 Demo** accounts sequentially using the official MetaTrader5 Python package and a locally installed Windows XM MT5 terminal. It is read-only: no order placement, modification, or close endpoints exist.
+This bridge polls multiple **XM MT5 Demo** accounts using the official MetaTrader5 Python package and a separate Windows portable terminal for each account. It is read-only: no order placement, modification, or close endpoints exist.
 
 ## Requirements
 - Windows 10/11 or Windows Server (Windows VPS), 64-bit
@@ -19,7 +19,7 @@ This bridge polls multiple **XM MT5 Demo** accounts sequentially using the offic
    - `ARENA_WEBHOOK_SECRET`: exactly the same value as `MT5_WEBHOOK_SECRET` in Arena `.env`.
    - `POLL_INTERVAL_SECONDS`: delay after a full polling cycle (minimum 5 seconds).
 4. Run `run.bat` again. Uvicorn listens on `127.0.0.1:8000` by default.
-5. In Arena admin, open **XM MT5 Monitor** and click **Sync all accounts to bridge**. This sends all registered XM Demo logins to the bridge. It stores the active polling list in bridge memory; after a bridge restart, click Sync all accounts again.
+5. In Arena admin, open **XM MT5 Monitor** and click **Sync all accounts to bridge**. This sends all registered XM Demo logins to the bridge. It stores the active polling list in bridge memory; after a restart, sync again unless [automatic account restoration](../ENVIRONMENT.md) is enabled.
 6. Keep Uvicorn and the Windows machine running. The bridge logs per-account connection errors without exposing investor passwords.
 
 ## Multi-account behavior
@@ -27,8 +27,8 @@ This bridge polls multiple **XM MT5 Demo** accounts sequentially using the offic
 - One polling cycle duration depends on the number of accounts, terminal login time, and network response. A 15-second interval is the wait after the cycle, not a guarantee that every account updates every 15 seconds.
 - Investor password must be accepted by the broker and have read-only access.
 - Account snapshots include balance, equity, floating P/L, margin, free margin, leverage, currency, open position count, and 90-day closed-deal totals.
-- The terminal is logged out/switched between account polls. Do not use this terminal for manual trading while the bridge is operating.
-- Bridge account list is memory-resident. Re-register from Arena after restarting the bridge.
+- Each account has a persistent session in its own terminal. Keep the bridge-owned terminals dedicated to monitoring.
+- The bridge keeps account credentials in memory and can reload them from Arena on startup when explicitly enabled.
 
 ## Security
 - Do not expose port 8000 directly to the public internet.

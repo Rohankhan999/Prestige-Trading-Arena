@@ -7,7 +7,7 @@ Use placeholders below to create `.env` files by hand. Never commit real values.
 | Variable | Required | Meaning |
 |---|---|---|
 | `DATABASE_URL` | yes | Neon pooled PostgreSQL connection string |
-| `DATABASE_URL_UNPOOLED` | yes | Neon direct connection string (used by `prisma db push`) |
+| `DATABASE_URL_UNPOOLED` | yes | Neon direct connection string (used by `prisma migrate deploy`) |
 | `AUTH_SECRET` | yes | Random secret, 32+ characters |
 | `MT5_CREDENTIALS_KEY` | yes | 64 hex characters (32 random bytes). Never change it once passwords are stored |
 | `MT5_WEBHOOK_SECRET` | yes | Random secret, 32+ characters. Same value as `ARENA_WEBHOOK_SECRET` on the bridge |
@@ -35,6 +35,13 @@ On Vercel, set the same variables in Project Settings. If you use a Cloudflare *
 | `MT5_PROVISION_RETRY_SECONDS` | no (60) | Retry interval for accounts whose terminal could not be built |
 | `MT5_TIMEOUT_MS` | no (60000) | MT5 initialize timeout |
 
-## Cleaning up a stuck account
+## Startup recovery and scheduled maintenance
 
-If the Admin sync shows "unfinished provisioning folder exists" for an account, close the bridge, delete `D:\Prestige-MT5\Accounts\<login>\Terminal.provisioning`, start the bridge and press **Sync all accounts** again.
+- Copy `.env.example` to `.env` in the Arena and bridge folders. Replace the placeholders locally.
+- To reload accounts automatically after a Windows bridge restart, set `MT5_BRIDGE_RESTORE_ENABLED=true` on Arena and `MT5_RESTORE_ACCOUNTS_ON_STARTUP=true` on the bridge. The bridge uses the HTTPS Arena webhook origin and sends both configured authentication values. Credentials are kept in bridge memory.
+- Set `CRON_SECRET` on Arena and use a scheduler to request `GET /api/maintenance` with `Authorization: Bearer <CRON_SECRET>`. Schedule it once per minute if supported, or use an external scheduler at that interval. This runs stale-data checks and settlement even when the bridge and Admin page are idle.
+- Configure a Cloudflare named tunnel with a fixed HTTPS hostname and its ingress forwarding to `http://127.0.0.1:8000`. Set `PRESTIGE_TUNNEL_NAME` and `PRESTIGE_TUNNEL_URL` before launching `START-PRESTIGE.ps1`. Set `PRESTIGE_CLOUDFLARED_PATH` when the executable is outside PATH and the standard installation directory. Set Arena's `MT5_BRIDGE_URL` to the named hostname.
+
+## Unfinished terminal copies
+
+Each attempt uses a fresh staging directory. An abandoned directory can be inspected and removed separately after you stop the bridge. Existing final terminal folders are preserved.

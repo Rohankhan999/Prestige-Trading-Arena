@@ -59,9 +59,8 @@ venv/
 *.pre-*
 *~
 
-# Do not publish environment templates until sanitized
-.env.example
-**/.env.example
+# Sanitized environment templates are tracked.
+!**/.env.example
 .neon
 
 # Local migration and recovery files

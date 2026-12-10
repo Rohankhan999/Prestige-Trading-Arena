@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.1.0",
+    "@ant-design/v5-patch-for-react-19": "1.0.3",
     "@prisma/client": "6.19.3",
     "antd": "^5.27.6",
     "bcryptjs": "^2.4.3",

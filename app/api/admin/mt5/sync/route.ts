@@ -1,16 +1,11 @@
 
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
-import { decryptMt5Secret } from "@/lib/crypto";
+import { bridgeAccounts } from "@/lib/bridge-accounts";
 
 export const dynamic = "force-dynamic";
-// Building the first terminal copies for several accounts can take a while.
+// Keep compatibility with older bridge versions that provision inside the request.
 export const maxDuration = 60;
-
-function normalizeMt5Server(server: string) {
-  return server.trim();
-}
 
 export async function POST() {
   const actor = await getSession();
@@ -33,25 +28,7 @@ export async function POST() {
   }
 
   try {
-    const rows = await db.tradingAccount.findMany({
-      where: {
-        accountType: "DEMO",
-        investorSecretEncrypted: { not: null },
-      },
-      select: {
-        id: true,
-        accountLogin: true,
-        server: true,
-        investorSecretEncrypted: true,
-      },
-    });
-
-    const accounts = rows.map((account) => ({
-      accountId: account.id,
-      login: account.accountLogin,
-      server: normalizeMt5Server(account.server || ""),
-      password: decryptMt5Secret(account.investorSecretEncrypted!),
-    }));
+    const accounts = await bridgeAccounts();
 
     if (
       accounts.some(
@@ -76,7 +53,7 @@ export async function POST() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ accounts }),
+        body: JSON.stringify({ accounts, deferProvisioning: true }),
         cache: "no-store",
         signal: AbortSignal.timeout(55000),
       }
@@ -108,6 +85,7 @@ export async function POST() {
       registered: payload.registered || 0,
       total: payload.total ?? (payload.registered || 0) + failed.length,
       failed,
+      queued: payload.queued || 0,
       pollIntervalSeconds: payload.pollIntervalSeconds,
       mode: payload.mode,
     });

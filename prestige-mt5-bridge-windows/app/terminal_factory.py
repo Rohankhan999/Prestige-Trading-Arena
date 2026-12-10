@@ -1,6 +1,7 @@
 ﻿import os
 import shutil
 import threading
+import tempfile
 from pathlib import Path
 
 from .config import settings
@@ -78,19 +79,16 @@ def terminal_path_for_login(login: str) -> str:
 
         account_folder.mkdir(parents=True, exist_ok=True)
 
-        staging = account_folder / "Terminal.provisioning"
-
-        if staging.exists():
-            raise TerminalProvisionError(
-                f"An unfinished provisioning folder exists for login {login}. "
-                "Manual inspection is required; it will not be overwritten."
-            )
+        # A stopped copy can leave its staging directory behind. Give each
+        # attempt its own path and leave existing directories available for inspection.
+        staging = Path(tempfile.mkdtemp(prefix="Terminal.provisioning-", dir=account_folder))
 
         try:
             shutil.copytree(
                 template,
                 staging,
                 ignore=_ignore_template_content,
+                dirs_exist_ok=True,
             )
 
             staged_exe = staging / "terminal64.exe"
@@ -134,7 +132,7 @@ def terminal_path_for_login(login: str) -> str:
             os.replace(staging, terminal_folder)
 
         except Exception:
-            # Preserve the staging folder for inspection; never delete user data.
+            shutil.rmtree(staging, ignore_errors=True)
             raise
 
         return str(terminal_exe)

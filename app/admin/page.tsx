@@ -1,3 +1,4 @@
+import {staleAfterMs} from "@/lib/risk";
 import {getSession} from "@/lib/auth";
 import {redirect} from "next/navigation";
 import {db} from "@/lib/db";
@@ -22,5 +23,5 @@ export default async function AdminPage(){
  const displayUsers=users.map(u=>({...u,account:u.account?{...u.account,status:fresh(u.account)?"CONNECTED":"DATA_UNAVAILABLE"}:null}));
  const displayAccounts=accounts.map(a=>({...a,status:fresh(a)?"CONNECTED":"DATA_UNAVAILABLE"}));
  const counts={participants:users.length,competitions:competitions.length,activeCompetitions:competitions.filter(c=>c.status==="ACTIVE").length,connectedAccounts:displayAccounts.filter(a=>a.status==="CONNECTED").length,unavailableAccounts:displayAccounts.filter(a=>a.status!=="CONNECTED").length,paid:payments.filter(p=>p.status==="PAID").length,unpaid:payments.filter(p=>p.status==="UNPAID").length};
- return <ArenaWorkspace role="ADMIN" userName={user.name} username={user.username} data={{users:displayUsers,competitions,payments,accounts:displayAccounts,managers,alerts,counts}}/>;
+ return <ArenaWorkspace staleMs={staleAfterMs()} role="ADMIN" userName={user.name} username={user.username} data={{users:displayUsers,competitions,payments,accounts:displayAccounts,managers,alerts,counts}}/>;
 }

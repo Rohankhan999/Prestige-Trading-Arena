@@ -43,7 +43,10 @@ model User {
   id                  String   @id @default(cuid())
   username            String   @unique
   name                String
-  passwordHash        String
+  passwordHash            String
+  sessionVersion          Int       @default(0)
+  passwordResetHash       String?   @unique
+  passwordResetExpiresAt  DateTime?
   role                Role     @default(PARTICIPANT)
   active              Boolean  @default(true)
   mustChangePassword  Boolean  @default(true)
@@ -221,4 +224,12 @@ model TradingPosition {
   updatedAt     DateTime @updatedAt
   @@unique([accountId, ticket])
   @@index([accountId, updatedAt])
+}
+
+model LoginAttemptLimit {
+  key         String   @id
+  attempts    Int
+  resetAt     DateTime
+
+  @@index([resetAt])
 }

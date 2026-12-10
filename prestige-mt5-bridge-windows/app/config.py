@@ -22,6 +22,7 @@ class Settings:
 
     mt5_timeout_ms: int = int(os.getenv("MT5_TIMEOUT_MS", "60000"))
     arena_webhook_url: str = os.getenv("ARENA_WEBHOOK_URL", "").strip()
+    restore_accounts_on_startup: bool = os.getenv("MT5_RESTORE_ACCOUNTS_ON_STARTUP", "").lower() in {"1", "true"}
     arena_webhook_secret: str = os.getenv("ARENA_WEBHOOK_SECRET", "").strip()
     poll_interval_seconds: int = max(
         5, int(os.getenv("POLL_INTERVAL_SECONDS", "15"))

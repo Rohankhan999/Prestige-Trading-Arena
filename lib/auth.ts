@@ -7,8 +7,8 @@ function secret() {
   if (!s || s.length < 32) throw new Error("AUTH_SECRET must be at least 32 characters.");
   return new TextEncoder().encode(s);
 }
-export async function createSession(user: {id:string; role:string; username:string}) {
-  const token = await new SignJWT({ role:user.role, username:user.username })
+export async function createSession(user: {id:string; role:string; username:string; sessionVersion:number}) {
+  const token = await new SignJWT({ role:user.role, username:user.username, sv:user.sessionVersion })
     .setProtectedHeader({alg:"HS256"}).setSubject(user.id)
     .setIssuedAt().setExpirationTime("8h").sign(secret());
   const jar = await cookies();
@@ -22,8 +22,8 @@ export async function getSession() {
     const {payload} = await jwtVerify(token, secret());
     const userId = String(payload.sub || "");
     if (!userId) return null;
-    const user = await db.user.findUnique({where:{id:userId}, select:{id:true,username:true,name:true,role:true,active:true,mustChangePassword:true}});
-    return user?.active ? user : null;
+    const user = await db.user.findUnique({where:{id:userId}, select:{id:true,username:true,name:true,role:true,active:true,mustChangePassword:true,sessionVersion:true}});
+    return user?.active && (payload.sv ?? 0) === user.sessionVersion ? user : null;
   } catch { return null; }
 }
 export async function requireRole(...roles:string[]) {
