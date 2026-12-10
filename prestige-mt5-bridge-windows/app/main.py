@@ -3,6 +3,7 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -379,6 +380,18 @@ def register_accounts(payload: RegisterPayload):
             detail="Duplicate account IDs are not allowed.",
         )
 
+    normal_login = getattr(settings, "normal_demo_login", "")
+    normal_path = None
+    items = payload.accounts
+    if normal_login:
+        path = Path(settings.mt5_path)
+        if not path.is_absolute() or path.name.lower() != "terminal64.exe" or not path.is_file():
+            raise HTTPException(status_code=503, detail="Set MT5_PATH to the installed normal terminal64.exe.")
+        items = [item for item in items if item.login == normal_login]
+        if not items:
+            raise HTTPException(status_code=422, detail="The configured MT5_NORMAL_DEMO_LOGIN is missing from Arena sync.")
+        normal_path = str(path)
+
     new_accounts = {}
     failures = []
     provisioned = 0
@@ -386,22 +399,32 @@ def register_accounts(payload: RegisterPayload):
 
     with _registry_lock:
         old_accounts = dict(_accounts)
-        new_ids = set(account_ids)
+        new_ids = {item.accountId for item in items}
 
         for removed_id in set(old_accounts) - new_ids:
             stop_account_worker(removed_id)
             _account_state.pop(removed_id, None)
             _next_provision_retry.pop(removed_id, None)
 
-        for item in payload.accounts:
+        for item in items:
             account_id = item.accountId
             account = {
                 "accountId": account_id,
                 "login": item.login,
                 "server": item.server,
-                "password": item.password,
             }
+            if normal_path:
+                account.update(terminalPath=normal_path, normalTerminal=True)
+                previous = old_accounts.get(account_id)
+                if previous != account:
+                    stop_account_worker(account_id)
+                    _account_state.pop(account_id, None)
+                    _set_account_state(account_id, account, False, error="Waiting for the manually signed-in demo terminal")
+                new_accounts[account_id] = previous if previous == account else account
+                provisioned += 1
+                continue
 
+            account["password"] = item.password
             if payload.deferProvisioning:
                 previous = old_accounts.get(account_id)
                 if previous and all(previous.get(key) == value for key, value in account.items()):
@@ -475,7 +498,8 @@ def register_accounts(payload: RegisterPayload):
         "queued": queued,
         "failed": failures,
         "pollIntervalSeconds": settings.poll_interval_seconds,
-        "mode": "per_account_isolated_read_only_workers",
+        "mode": "normal_terminal_single_demo" if normal_path else "per_account_isolated_read_only_workers",
+        "skipped": len(payload.accounts) - len(items),
     }
 
 

@@ -43,3 +43,11 @@ This bridge polls multiple **XM MT5 Demo** accounts using the official MetaTrade
 - Real connection is only verified after the Arena dashboard receives a fresh snapshot for each registered login.
 
 No historical account snapshots are fabricated. If the terminal is unavailable, account status is set to DATA_UNAVAILABLE.
+
+## One-account fallback for Windows portable IPC failures
+
+If the installed (non-portable) terminal can connect to Python, set `MT5_PATH` to its
+`terminal64.exe` and `MT5_NORMAL_DEMO_LOGIN` to the single XM demo login to monitor.
+Open that terminal and sign in manually with the demo investor password, start the
+bridge, then sync in Arena. The bridge validates login, server and demo mode before
+reporting data. Leave `MT5_NORMAL_DEMO_LOGIN` blank to use the isolated portable mode.

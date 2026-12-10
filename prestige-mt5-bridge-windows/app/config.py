@@ -8,6 +8,7 @@ load_dotenv()
 @dataclass(frozen=True)
 class Settings:
     api_token: str = os.getenv("API_TOKEN", "").strip()
+    normal_demo_login: str = os.getenv("MT5_NORMAL_DEMO_LOGIN", "").strip()
     mt5_path: str = os.getenv("MT5_PATH", "").strip()
 
     mt5_template_path: str = os.getenv(

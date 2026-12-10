@@ -425,3 +425,79 @@ def test_startup_restore_authenticates_and_queues_accounts(monkeypatch):
     assert asyncio.run(main._restore_accounts()) is True
     assert main.accounts_status()["total"] == 1
     assert main.accounts_status()["registered"] == 0
+
+
+def test_normal_mode_selects_one_account_without_provisioning(monkeypatch, tmp_path):
+    from app import main
+
+    exe = tmp_path / "terminal64.exe"
+    exe.touch()
+    monkeypatch.setattr(main, "settings", SimpleNamespace(
+        arena_webhook_url="https://example.test/api/mt5/snapshot",
+        arena_webhook_secret="test",
+        normal_demo_login="12345678",
+        mt5_path=str(exe),
+        poll_interval_seconds=15,
+    ))
+    monkeypatch.setattr(main, "_accounts", {})
+    monkeypatch.setattr(main, "_account_state", {})
+    monkeypatch.setattr(main, "stop_account_worker", lambda _: None)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Normal mode should not provision a portable terminal")
+
+    monkeypatch.setattr(main, "terminal_path_for_login", unexpected)
+    payload = main.RegisterPayload(accounts=[
+        main.AccountRegistration(accountId="a", login="12345678", server="XMGlobal-MT5 9", password="test-only"),
+        main.AccountRegistration(accountId="b", login="87654321", server="XMGlobal-MT5 7", password="test-only"),
+    ], deferProvisioning=True)
+
+    result = main.register_accounts(payload)
+    assert result["mode"] == "normal_terminal_single_demo"
+    assert result["registered"] == 1
+    assert result["skipped"] == 1
+    assert main._accounts == {"a": {
+        "accountId": "a", "login": "12345678", "server": "XMGlobal-MT5 9",
+        "terminalPath": str(exe), "normalTerminal": True,
+    }}
+
+
+def test_normal_worker_attaches_without_credentials_and_rejects_live_account(monkeypatch):
+    import queue
+
+    class DemoMT5(FakeMT5):
+        ACCOUNT_TRADE_MODE_DEMO = 0
+        trade_mode = ACCOUNT_TRADE_MODE_DEMO
+
+        def account_info(self):
+            info = super().account_info()
+            info.trade_mode = self.trade_mode
+            return info
+
+    fake = DemoMT5()
+    monkeypatch.setattr(mt5_client, "_library", lambda: fake)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Normal mode must not manage terminal process lifetime")
+
+    monkeypatch.setattr(mt5_client, "launch_owned_terminal", unexpected)
+    monkeypatch.setattr(mt5_client, "stop_owned_terminal", unexpected)
+    account = {
+        "accountId": "normal", "login": "12345678", "server": "XMGLOBAL-MT5 9",
+        "terminalPath": r"C:\Program Files\MetaTrader 5\terminal64.exe", "normalTerminal": True,
+    }
+    requests, responses = queue.Queue(), queue.Queue()
+    requests.put({"request_id": "demo", "account": account})
+    requests.put(None)
+    mt5_client._worker_process_main(requests, responses)
+    result = responses.get_nowait()
+    assert result["ok"] and result["result"]["accountId"] == "normal"
+    assert fake.initialized == [{"timeout": mt5_client.settings.mt5_timeout_ms, "portable": False}]
+
+    fake.trade_mode = 2
+    requests.put({"request_id": "live", "account": account})
+    requests.put(None)
+    mt5_client._worker_process_main(requests, responses)
+    error = responses.get_nowait()
+    assert not error["ok"]
+    assert "requires an XM MetaTrader 5 demo account" in error["error"]

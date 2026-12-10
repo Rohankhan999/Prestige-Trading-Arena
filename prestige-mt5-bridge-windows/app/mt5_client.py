@@ -57,6 +57,9 @@ def _verify_mt5_session(account: dict[str, Any], mt5) -> None:
             "MT5 returned a different server; snapshot rejected"
         )
 
+    if account.get("normalTerminal") and getattr(info, "trade_mode", None) != getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", -1):
+        raise MT5Unavailable("Normal terminal mode requires an XM MetaTrader 5 demo account.")
+
     terminal = mt5.terminal_info()
 
     if terminal is None or not bool(getattr(terminal, "connected", False)):
@@ -81,13 +84,13 @@ def _initialize_mt5_session(account: dict[str, Any], mt5) -> None:
             "No dedicated MT5 terminal path configured for this account."
         )
 
+    normal_terminal = account.get("normalTerminal", False)
     kwargs = {
-        "login": int(account["login"]),
-        "password": str(account["password"]),
-        "server": str(account["server"]),
         "timeout": settings.mt5_timeout_ms,
-        "portable": bool(str(account.get("terminalPath") or "").strip()),
+        "portable": not normal_terminal and bool(account.get("terminalPath")),
     }
+    if not normal_terminal:
+        kwargs.update(login=int(account["login"]), password=str(account["password"]), server=str(account["server"]))
 
     retryable_ipc_codes = {-10005, -10001}
     last_error = None
@@ -143,7 +146,7 @@ def _initialize_mt5_session(account: dict[str, Any], mt5) -> None:
 
         if error_code not in retryable_ipc_codes or attempt == _INITIALIZE_ATTEMPTS - 1:
             raise MT5Unavailable(
-                f"MT5 login failed for account {account['login']}: "
+                f"MT5 {'IPC attach' if normal_terminal else 'login'} failed for account {account['login']}: "
                 f"{last_error}"
             )
 
@@ -199,6 +202,9 @@ def _poll_account_internal(
             raise MT5Unavailable(
                 "MT5 returned a different server; snapshot rejected"
             )
+
+        if account.get("normalTerminal") and getattr(info, "trade_mode", None) != getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", -1):
+            raise MT5Unavailable("Normal terminal mode requires an XM MetaTrader 5 demo account.")
 
         positions = mt5.positions_get()
 
@@ -418,7 +424,7 @@ def _worker_process_main(request_queue, response_queue):
                     stop_owned_terminal(terminal_process)
                     terminal_process = None
 
-                if terminal_process is None:
+                if terminal_process is None and not account.get("normalTerminal"):
                     terminal_process = launch_owned_terminal(terminal_path)
 
                 requested_fingerprint = _account_fingerprint(account)
@@ -444,6 +450,9 @@ def _worker_process_main(request_queue, response_queue):
                     mt5_module=mt5,
                     persistent=True,
                 )
+
+                if account.get("normalTerminal"):
+                    _verify_mt5_session(account, mt5)
 
                 response_queue.put({
                     "request_id": request_id,
@@ -493,7 +502,8 @@ def _worker_process_main(request_queue, response_queue):
                 pass
 
         # This handle belongs only to the terminal launched by this worker.
-        stop_owned_terminal(terminal_process)
+        if terminal_process is not None:
+            stop_owned_terminal(terminal_process)
 
 
 _workers = {}
@@ -507,6 +517,7 @@ def _account_fingerprint(account):
         str(account.get("server", "")),
         str(account.get("terminalPath", "")),
         str(account.get("password", "")),
+        str(account.get("normalTerminal", False)),
     )
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
