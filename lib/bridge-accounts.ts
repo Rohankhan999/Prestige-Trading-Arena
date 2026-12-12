@@ -6,6 +6,7 @@ export async function bridgeAccounts(){
       where: {
         accountType: "DEMO",
         investorSecretEncrypted: { not: null },
+        user: { active: true },
       },
       select: {
         id: true,

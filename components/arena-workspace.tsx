@@ -4,12 +4,12 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Alert, Avatar, Button, Card, Col, ConfigProvider, Divider, Form, Input, InputNumber,
-  Drawer, Layout, Menu, Modal, Progress, Row, Select, Space, Statistic, Table, Tag, Typography, message,
+  Drawer, Layout, Menu, Modal, Progress, Row, Select, Space, Statistic, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import type { MenuProps, TableColumnsType } from "antd";
 import {
-  AppstoreOutlined, CalendarOutlined, DollarOutlined, GiftOutlined, LineChartOutlined,
-  LogoutOutlined, MenuOutlined, PlusOutlined, SettingOutlined, TeamOutlined, TrophyOutlined, UserOutlined,
+  AppstoreOutlined, CalendarOutlined, CheckCircleOutlined, DeleteOutlined, DollarOutlined, EditOutlined, GiftOutlined, KeyOutlined, LineChartOutlined,
+  LogoutOutlined, MenuOutlined, PlusOutlined, SettingOutlined, StopOutlined, TeamOutlined, TrophyOutlined, UserOutlined,
   WalletOutlined, WifiOutlined,
 } from "@ant-design/icons";
 
@@ -28,7 +28,7 @@ function Empty({title,detail}:{title:string;detail:string}){return <div style={{
 
 export default function ArenaWorkspace({role,userName,username,data,participantData,staleMs=300_000}:Props){
  const isStaleSync = (v?:string|Date|null) => !v || Date.now()-new Date(v).getTime() > staleMs;
- const router=useRouter(); const [msg,contextHolder]=message.useMessage();
+ const router=useRouter(); const [msg,contextHolder]=message.useMessage(); const [modal,modalHolder]=Modal.useModal();
  const [active,setActive]=useState("overview"); const [collapsed,setCollapsed]=useState(false); const [mobileNavOpen,setMobileNavOpen]=useState(false);
  const [userOpen,setUserOpen]=useState(false); const [competitionOpen,setCompetitionOpen]=useState(false); const [managerOpen,setManagerOpen]=useState(false); const [managerTarget,setManagerTarget]=useState<any>(null); const [managerUsers,setManagerUsers]=useState<string[]>([]); const [newManager,setNewManager]=useState({name:"",username:"",password:""});
  const [saving,setSaving]=useState(false); const [syncing,setSyncing]=useState(false); const [search,setSearch]=useState("");
@@ -81,6 +81,50 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
  const [resetParticipant,setResetParticipant]=useState<{id:string;name:string}|null>(null);
  const [resetCode,setResetCode]=useState("");
  const [resetLoading,setResetLoading]=useState(false);
+ const [editTarget,setEditTarget]=useState<any>(null);
+ const [editForm,setEditForm]=useState({name:"",username:"",mt5Login:"",mt5Server:"",mt5InvestorPassword:"",password:""});
+ function openEdit(u:any){setEditTarget(u);setEditForm({name:u.name||"",username:u.username||"",mt5Login:u.account?.accountLogin||"",mt5Server:u.account?.server||"",mt5InvestorPassword:"",password:""});}
+ async function saveEdit(){
+  if(!editTarget)return;
+  const u=editTarget;const body:Record<string,string>={};
+  if(editForm.name.trim()!==u.name)body.name=editForm.name.trim();
+  if(editForm.username.trim()!==u.username)body.username=editForm.username.trim();
+  if(editForm.mt5Login.trim()!==(u.account?.accountLogin||""))body.mt5Login=editForm.mt5Login.trim();
+  if(editForm.mt5Server.trim()!==(u.account?.server||""))body.mt5Server=editForm.mt5Server.trim();
+  if(editForm.mt5InvestorPassword)body.mt5InvestorPassword=editForm.mt5InvestorPassword;
+  if(editForm.password)body.password=editForm.password;
+  if(!Object.keys(body).length){msg.info("Nothing was changed.");return;}
+  setSaving(true);
+  try{
+   const r=await fetch(`/api/admin/users/${u.id}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+   const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not save changes");
+   msg.success(d.needsBridgeSync?"Saved. Now open XM MT5 Monitoring and press Sync all accounts to bridge.":"Saved.");
+   setEditTarget(null);await refresh();
+  }catch(e:any){msg.error(e.message);}finally{setSaving(false);}
+ }
+ function removeParticipant(u:any,permanent:boolean){
+  modal.confirm({
+   centered:true,
+   title:permanent?`Erase ${u.name} permanently?`:`Deactivate ${u.name}?`,
+   content:permanent?"This erases the login, MT5 account and payment record. It only works if the participant has no competition or trade history.":"The participant can no longer log in and is removed from bridge sync. All history is kept. You can re-activate them later.",
+   okText:permanent?"Erase":"Deactivate",okButtonProps:{danger:true},
+   async onOk(){
+    try{
+     const r=await fetch(`/api/admin/users/${u.id}${permanent?"?permanent=1":""}`,{method:"DELETE"});
+     const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not remove participant");
+     msg.success(permanent?"Participant erased.":"Participant deactivated. Press Sync all accounts to bridge to stop polling their account.");
+     await refresh();
+    }catch(e:any){msg.error(e.message);}
+   },
+  });
+ }
+ async function reactivateParticipant(u:any){
+  try{
+   const r=await fetch(`/api/admin/users/${u.id}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({active:true})});
+   const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not re-activate");
+   msg.success("Participant re-activated. Press Sync all accounts to bridge.");await refresh();
+  }catch(e:any){msg.error(e.message);}
+ }
 
  async function generateResetCode(){
   if(!resetParticipant)return;
@@ -101,14 +145,14 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
  }
 
  const participantColumns:TableColumnsType<any>=[
-  {title:"PARTICIPANT",dataIndex:"name",render:(_:any,u:any)=><Space><Avatar style={{background:"#173e3b",color:"#79e2d9"}}>{u.name?.slice(0,1)||"P"}</Avatar><span><b>{u.name}</b><br/><Text className="pta-muted">@{u.username}</Text></span></Space>},
+  {title:"PARTICIPANT",dataIndex:"name",render:(_:any,u:any)=><Space><Avatar style={{background:"#173e3b",color:"#79e2d9"}}>{u.name?.slice(0,1)||"P"}</Avatar><span><b>{u.name}</b>{!u.active&&<Tag style={{marginLeft:6}}>INACTIVE</Tag>}<br/><Text className="pta-muted">@{u.username}</Text></span></Space>},
   {title:"XM LOGIN / SERVER",render:(_:any,u:any)=><span>{u.account?.accountLogin||"—"}<br/><Text className="pta-muted">{u.account?.server||"Server not set"}</Text></span>},
   {title:"BALANCE",render:(_:any,u:any)=>money(u.account?.balance||0)},
   {title:"EQUITY",render:(_:any,u:any)=>money(u.account?.equity||0)},
   {title:"OPEN POSITIONS",render:(_:any,u:any)=>u.account?.openPositions||0},
   {title:"MT5 STATUS",render:(_:any,u:any)=><Tag color={u.account?.status==="CONNECTED"?"success":"default"}>{u.account?.status||"NOT LINKED"}</Tag>},
   {title:"PAYMENT",render:(_:any,u:any)=><Tag color={u.payment?.status==="PAID"?"success":"warning"}>{u.payment?.status||"UNPAID"}</Tag>},
-  {title:"ACCOUNT ACCESS",render:(_:any,u:any)=><Button size="small" disabled={!u.active} onClick={()=>{setResetCode("");setResetParticipant({id:u.id,name:u.name});}}>Reset password</Button>},
+  {title:"ACTIONS",width:180,render:(_:any,u:any)=><Space size={2} style={{flexWrap:"nowrap"}}><Tooltip title="Edit details"><Button size="small" type="text" aria-label="Edit participant" icon={<EditOutlined/>} onClick={()=>openEdit(u)}/></Tooltip><Tooltip title="Reset login password"><Button size="small" type="text" aria-label="Reset password" icon={<KeyOutlined/>} disabled={!u.active} onClick={()=>{setResetCode("");setResetParticipant({id:u.id,name:u.name});}}/></Tooltip>{u.active?<Tooltip title="Deactivate"><Button size="small" type="text" danger aria-label="Deactivate participant" icon={<StopOutlined/>} onClick={()=>removeParticipant(u,false)}/></Tooltip>:<Tooltip title="Re-activate"><Button size="small" type="text" aria-label="Re-activate participant" icon={<CheckCircleOutlined/>} onClick={()=>reactivateParticipant(u)}/></Tooltip>}<Tooltip title="Erase permanently"><Button size="small" type="text" danger aria-label="Erase participant" icon={<DeleteOutlined/>} onClick={()=>removeParticipant(u,true)}/></Tooltip></Space>},
  ];
  const competitionColumns:TableColumnsType<any>=[
   {title:"COMPETITION",dataIndex:"name",render:(v:string)=><b>{v}</b>},
@@ -231,7 +275,7 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
   {entry.status==="COMPLETED"?<div className="pta-health-row"><span>Final result</span><b>{entry.rank?`Rank #${entry.rank}`:"Not ranked"}{entry.returnPct!=null?` · ${Number(entry.returnPct).toFixed(2)}%`:""}{entry.prize?` · Prize ${money(entry.prize)}`:""}</b></div>:null}
  </Card>:null}<Card className="pta-panel pta-section-row" title="Account status"><DescriptionsCompat account={a}/></Card><Card className="pta-panel pta-section-row" title="Live open positions">{a?.positions?.length?<Table rowKey="ticket" dataSource={a.positions} columns={[{title:"SYMBOL",dataIndex:"symbol"},{title:"SIDE",dataIndex:"side"},{title:"VOLUME",dataIndex:"volume"},{title:"OPEN PRICE",dataIndex:"openPrice"},{title:"CURRENT PRICE",dataIndex:"currentPrice"},{title:"FLOATING P/L",dataIndex:"profit",render:(v:number)=>money(v)}]} pagination={false} scroll={{x:650}}/>:<Empty title="No open positions" detail="Open positions will appear here after the next MT5 synchronization."/>}</Card></>}
  return <ConfigProvider theme={{token:{colorLink:"#6bded3",colorPrimary:"#1bb5a8",colorBgBase:"#0b1113",colorBgContainer:"#111a1c",colorBgElevated:"#162224",colorText:"#edf6f5",colorTextSecondary:"#91a6a4",colorBorder:"#263638",borderRadius:12},components:{Button:{primaryColor:"#061b19"},Menu:{darkItemBg:"transparent",darkSubMenuItemBg:"transparent",darkItemSelectedBg:"#173c39",darkItemSelectedColor:"#71ded4"},Table:{headerBg:"#142022",rowHoverBg:"#172426",borderColor:"#263638"},Card:{colorBgContainer:"#111a1c"},Layout:{siderBg:"#0b1113",headerBg:"#0b1113",bodyBg:"#0b1113"}}}}>
- {contextHolder}<Layout className="pta-layout"><Sider width={252} collapsedWidth={78} collapsed={collapsed} trigger={null} className="pta-sider"><div className="pta-side-brand"><Brand/><Button type="text" className="pta-collapse" onClick={()=>setCollapsed(!collapsed)}>{collapsed?"»":"«"}</Button></div><div className="pta-role-label">{isParticipant?"PARTICIPANT AREA":"ADMINISTRATION"}</div><Menu theme="dark" mode="inline" selectedKeys={[active]} items={navItems} onClick={({key})=>setActive(key)} className="pta-menu"/><div className="pta-sider-bottom"><div className="pta-side-status">● {collapsed?"":"DATABASE CONNECTED"}</div><div className="pta-user-mini"><Avatar style={{background:"#174641",color:"#8be6dc"}} icon={<UserOutlined/>}/>{!collapsed&&<div><b>{userName}</b><small>{role}</small></div>}</div></div></Sider><Layout className="pta-main-layout"><Header className="pta-header"><Button className="pta-mobile-menu" type="text" icon={<MenuOutlined/>} aria-label="Open navigation menu" onClick={()=>setMobileNavOpen(true)}/><div className="pta-breadcrumb"><Text className="pta-muted">Prestige</Text><span>/</span><b title={titleMap[active]}>{titleMap[active]}</b></div><Space><Tag color="success">{role}</Tag><Button type="text" icon={<LogoutOutlined/>} onClick={logout}>Sign out</Button></Space></Header><Drawer title={<Brand/>} placement="left" width={280} open={mobileNavOpen} onClose={()=>setMobileNavOpen(false)} className="pta-drawer" styles={{body:{padding:0,background:"#0b1113"},header:{background:"#0b1113",borderBottom:"1px solid #203033"}}}><div className="pta-role-label">{isParticipant?"PARTICIPANT AREA":"ADMINISTRATION"}</div><Menu theme="dark" mode="inline" selectedKeys={[active]} items={navItems} onClick={({key})=>{setActive(key);setMobileNavOpen(false);}} className="pta-menu"/><div className="pta-sider-bottom"><div className="pta-side-status">DATABASE CONNECTED</div><div className="pta-user-mini"><Avatar style={{background:"#174641",color:"#8be6dc"}} icon={<UserOutlined/>}/><div><b>{userName}</b><small>{role}</small></div></div></div></Drawer><Content className="pta-content">{isParticipant?renderParticipant():renderAdmin()}</Content><div className="pta-footer"><span>PRESTIGE TRADING ARENA</span><span>DATABASE CONNECTED · LIVE DATA ONLY</span></div></Layout></Layout>
+ {contextHolder}{modalHolder}<Layout className="pta-layout"><Sider width={252} collapsedWidth={78} collapsed={collapsed} trigger={null} className="pta-sider"><div className="pta-side-brand"><Brand/><Button type="text" className="pta-collapse" onClick={()=>setCollapsed(!collapsed)}>{collapsed?"»":"«"}</Button></div><div className="pta-role-label">{isParticipant?"PARTICIPANT AREA":"ADMINISTRATION"}</div><Menu theme="dark" mode="inline" selectedKeys={[active]} items={navItems} onClick={({key})=>setActive(key)} className="pta-menu"/><div className="pta-sider-bottom"><div className="pta-side-status">● {collapsed?"":"DATABASE CONNECTED"}</div><div className="pta-user-mini"><Avatar style={{background:"#174641",color:"#8be6dc"}} icon={<UserOutlined/>}/>{!collapsed&&<div><b>{userName}</b><small>{role}</small></div>}</div></div></Sider><Layout className="pta-main-layout"><Header className="pta-header"><Button className="pta-mobile-menu" type="text" icon={<MenuOutlined/>} aria-label="Open navigation menu" onClick={()=>setMobileNavOpen(true)}/><div className="pta-breadcrumb"><Text className="pta-muted">Prestige</Text><span>/</span><b title={titleMap[active]}>{titleMap[active]}</b></div><Space><Tag color="success">{role}</Tag><Button type="text" icon={<LogoutOutlined/>} onClick={logout}>Sign out</Button></Space></Header><Drawer title={<Brand/>} placement="left" width={280} open={mobileNavOpen} onClose={()=>setMobileNavOpen(false)} className="pta-drawer" styles={{body:{padding:0,background:"#0b1113"},header:{background:"#0b1113",borderBottom:"1px solid #203033"}}}><div className="pta-role-label">{isParticipant?"PARTICIPANT AREA":"ADMINISTRATION"}</div><Menu theme="dark" mode="inline" selectedKeys={[active]} items={navItems} onClick={({key})=>{setActive(key);setMobileNavOpen(false);}} className="pta-menu"/><div className="pta-sider-bottom"><div className="pta-side-status">DATABASE CONNECTED</div><div className="pta-user-mini"><Avatar style={{background:"#174641",color:"#8be6dc"}} icon={<UserOutlined/>}/><div><b>{userName}</b><small>{role}</small></div></div></div></Drawer><Content className="pta-content">{isParticipant?renderParticipant():renderAdmin()}</Content><div className="pta-footer"><span>PRESTIGE TRADING ARENA</span><span>DATABASE CONNECTED · LIVE DATA ONLY</span></div></Layout></Layout>
  <Modal title="Add participant / user" open={userOpen} onCancel={()=>setUserOpen(false)} onOk={addUser} confirmLoading={saving} okText="Create account"><Form layout="vertical"><Form.Item label="Full name" required><Input value={newUser.name} onChange={e=>setNewUser({...newUser,name:e.target.value})}/></Form.Item><Form.Item label="Username" required><Input value={newUser.username} onChange={e=>setNewUser({...newUser,username:e.target.value})}/></Form.Item><Form.Item label="Temporary password (minimum 12 characters)" required><Input.Password value={newUser.password} onChange={e=>setNewUser({...newUser,password:e.target.value})}/></Form.Item><Form.Item label="Account type"><Input value="Participant" disabled/></Form.Item>{newUser.role==="PARTICIPANT"&&<><Form.Item label="XM MT5 account type"><Select value={newUser.accountType} options={[{value:"DEMO",label:"XM Demo (required)"}]} disabled/></Form.Item><Form.Item label="XM MT5 login ID" required><Input value={newUser.mt5Login} onChange={e=>setNewUser({...newUser,mt5Login:e.target.value})} placeholder="Numeric demo account login"/></Form.Item><Form.Item label="XM MT5 server" required><Input value={newUser.mt5Server} onChange={e=>setNewUser({...newUser,mt5Server:e.target.value})} placeholder="Exact server name shown in MT5"/></Form.Item><Form.Item label="MT5 investor password" required><Input.Password autoComplete="new-password" value={newUser.mt5InvestorPassword} onChange={e=>setNewUser({...newUser,mt5InvestorPassword:e.target.value})} placeholder="Read-only investor password"/></Form.Item><Alert type="warning" showIcon message="Only XM Demo accounts are accepted. Credentials are encrypted in the database; never share them in chat."/></>}</Form></Modal>
  <Modal title="Create manager account" open={managerOpen} onCancel={()=>setManagerOpen(false)} onOk={createManager} confirmLoading={saving} okText="Create manager"><Form layout="vertical"><Form.Item label="Full name" required><Input value={newManager.name} onChange={e=>setNewManager({...newManager,name:e.target.value})}/></Form.Item><Form.Item label="Username" required><Input value={newManager.username} onChange={e=>setNewManager({...newManager,username:e.target.value})}/></Form.Item><Form.Item label="Temporary password (minimum 12 characters)" required><Input.Password value={newManager.password} onChange={e=>setNewManager({...newManager,password:e.target.value})}/></Form.Item><Alert type="info" message="Managers must change their temporary password at first login. They can only access participants assigned to them."/></Form></Modal>
  <Modal title={`Assign participants — ${managerTarget?.name||"Manager"}`} open={!!managerTarget} onCancel={()=>{setManagerTarget(null);setManagerUsers([]);}} onOk={saveManagerAssignments} confirmLoading={saving} okText="Save assignments"><Form layout="vertical"><Form.Item label="Assigned participants"><Select mode="multiple" showSearch optionFilterProp="label" value={managerUsers} onChange={setManagerUsers} options={users.map((u:any)=>({value:u.id,label:`${u.name} (@${u.username})`}))}/></Form.Item></Form><Alert type="warning" message="Saving replaces this manager's current participant assignments. Each participant can be assigned to one manager."/></Modal>
@@ -244,6 +288,7 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
      <Paragraph copyable={{text:resetCode}} code>{resetCode}</Paragraph></> :
      <Paragraph>Verify the participant’s identity before sharing a reset code. Generating a code invalidates any previous code for this participant.</Paragraph>}
  </Modal>
+ <Modal title={`Edit participant — ${editTarget?.name||""}`} open={!!editTarget} onCancel={()=>setEditTarget(null)} onOk={saveEdit} confirmLoading={saving} okText="Save changes"><Form layout="vertical"><Form.Item label="Full name"><Input value={editForm.name} onChange={e=>setEditForm({...editForm,name:e.target.value})}/></Form.Item><Form.Item label="Username"><Input value={editForm.username} onChange={e=>setEditForm({...editForm,username:e.target.value})}/></Form.Item><Form.Item label="XM MT5 login ID"><Input value={editForm.mt5Login} onChange={e=>setEditForm({...editForm,mt5Login:e.target.value})}/></Form.Item><Form.Item label="XM MT5 server"><Input value={editForm.mt5Server} onChange={e=>setEditForm({...editForm,mt5Server:e.target.value})} placeholder="Exact server name shown in MT5"/></Form.Item><Form.Item label="MT5 investor password (leave blank to keep the current one)"><Input.Password autoComplete="new-password" value={editForm.mt5InvestorPassword} onChange={e=>setEditForm({...editForm,mt5InvestorPassword:e.target.value})}/></Form.Item><Form.Item label="New temporary login password (optional, minimum 12 characters)"><Input.Password autoComplete="new-password" value={editForm.password} onChange={e=>setEditForm({...editForm,password:e.target.value})}/></Form.Item><Alert type="info" showIcon message="After changing the MT5 login, server or investor password, press Sync all accounts to bridge in XM MT5 Monitoring. The MT5 login cannot be changed while the participant is in an active competition."/></Form></Modal>
  <Modal title="Create competition" open={competitionOpen} onCancel={()=>setCompetitionOpen(false)} onOk={addCompetition} confirmLoading={saving} okText="Create draft"><Form layout="vertical"><Form.Item label="Competition name" required><Input value={newComp.name} onChange={e=>setNewComp({...newComp,name:e.target.value})}/></Form.Item><Row gutter={12}><Col span={12}><Form.Item label="Start date"><Input type="datetime-local" value={newComp.startAt} onChange={e=>setNewComp({...newComp,startAt:e.target.value})}/></Form.Item></Col><Col span={12}><Form.Item label="End date"><Input type="datetime-local" value={newComp.endAt} onChange={e=>setNewComp({...newComp,endAt:e.target.value})}/></Form.Item></Col></Row><Row gutter={12}><Col span={12}><Form.Item label="Starting balance"><InputNumber min={1} value={newComp.startingBalance} onChange={v=>setNewComp({...newComp,startingBalance:Number(v||1000)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Entry fee"><InputNumber min={0} value={newComp.entryFee} onChange={v=>setNewComp({...newComp,entryFee:Number(v||0)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Daily drawdown %"><InputNumber min={0.1} max={100} value={newComp.dailyDdPct} onChange={v=>setNewComp({...newComp,dailyDdPct:Number(v||15)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Trailing max drawdown %"><InputNumber min={0.1} max={100} value={newComp.maxDdPct} onChange={v=>setNewComp({...newComp,maxDdPct:Number(v||30)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Required leverage"><InputNumber min={1} max={2000} value={newComp.leverage} onChange={v=>setNewComp({...newComp,leverage:Number(v||1000)})} style={{width:"100%"}}/></Form.Item></Col></Row><Alert type="info" message="New competitions are saved as DRAFT. No sample entries or prizes are preloaded."/></Form></Modal>
  <Modal title={`Manage participants — ${manageCompetition?.name||"Competition"}`} open={!!manageCompetition} onCancel={()=>{setManageCompetition(null);setSelectedParticipants([]);}} onOk={assignParticipants} confirmLoading={saving} okText="Add selected participants" width={680}>
   {manageCompetition&&<>
