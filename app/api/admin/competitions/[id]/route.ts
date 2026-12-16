@@ -20,7 +20,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       WHERE p."competitionId"=${id} AND p.status='REGISTERED'
       ORDER BY a.id FOR UPDATE OF a`;
   }
-  const current = await tx.competition.findUnique({ where: { id }, include: { participants: { where: { status: "REGISTERED" }, include: { user: { include: { account: true } } } } } });
+  const current = await tx.competition.findUnique({ where: { id }, include: { participants: { where: { status: "REGISTERED" }, include: { user: { include: { account: true, payment: true } } } } } });
   if (!current) return NextResponse.json({ error: "Competition not found." }, { status: 404 });
   if (current.status === "COMPLETED" || current.status === "CANCELLED") return NextResponse.json({ error: "A completed or cancelled competition cannot be changed." }, { status: 409 });
   if (status === "ACTIVE" && current.status !== "DRAFT") return NextResponse.json({error:"Only a DRAFT competition can be activated."},{status:409});
@@ -36,7 +36,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     if (current.participants.length === 0) return NextResponse.json({ error: "Add at least one participant before activating this competition." }, { status: 400 });
     const notReady = current.participants.filter(p => !p.user.account || p.user.account.status !== "CONNECTED" || Math.abs(p.user.account.balance-current.startingBalance)>0.01 || p.user.account.leverage!==current.leverage);
     if (notReady.length) return NextResponse.json({ error: `All participants must have a connected XM Demo account with balance ${current.startingBalance} and leverage 1:${current.leverage}. Not ready: ${notReady.map(p=>p.user.username).join(", ")}` }, { status: 409 });
-    const unpaid = current.participants.filter(p => p.paymentStatus !== "PAID");
+    const unpaid = current.participants.filter(p => p.paymentStatus !== "PAID" && p.user.payment?.status !== "PAID");
     if (unpaid.length) return NextResponse.json({ error: `Entry fee not marked PAID for: ${unpaid.map(p=>p.user.username).join(", ")}. Mark them paid or remove them before activating.` }, { status: 409 });
     const activationNow = new Date();
     const staleAccounts = current.participants.filter(p => !isFresh(p.user.account?.lastSyncAt, activationNow));

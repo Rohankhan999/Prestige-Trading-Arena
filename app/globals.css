@@ -146,3 +146,12 @@ button.pta-login-link:hover{background:#18302e}
   .pta-public-header nav a:first-child{display:inline}
   .pta-public-header .pta-login-link{padding:6px 8px}
 }
+
+.pta-me-row td{background:#173c39 !important}
+.pta-me-row:hover td{background:#1b4743 !important}
+
+/* placeholders were near-black on the dark inputs */
+.ant-input::placeholder,.ant-input-affix-wrapper input::placeholder,.ant-input-password input::placeholder,textarea.ant-input::placeholder,.ant-input-number-input::placeholder,.ant-picker-input>input::placeholder{color:#7f9697!important;opacity:1!important}
+.ant-select-selection-placeholder{color:#7f9697!important;opacity:1!important}
+/* manage-members modal on small screens */
+@media (max-width:640px){.pta-manage-modal .ant-modal-body{padding:14px 12px}.pta-manage-modal .ant-modal-footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}}

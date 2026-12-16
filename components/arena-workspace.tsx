@@ -9,7 +9,7 @@ import {
 import type { MenuProps, TableColumnsType } from "antd";
 import {
   AppstoreOutlined, CalendarOutlined, CheckCircleOutlined, DeleteOutlined, DollarOutlined, EditOutlined, GiftOutlined, KeyOutlined, LineChartOutlined,
-  LogoutOutlined, MenuOutlined, PlusOutlined, SettingOutlined, StopOutlined, TeamOutlined, TrophyOutlined, UserOutlined,
+  LogoutOutlined, MenuOutlined, PlusOutlined, SafetyOutlined, SettingOutlined, StopOutlined, TeamOutlined, TrophyOutlined, UserOutlined,
   WalletOutlined, WifiOutlined,
 } from "@ant-design/icons";
 
@@ -32,15 +32,17 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
  const [active,setActive]=useState("overview"); const [collapsed,setCollapsed]=useState(false); const [mobileNavOpen,setMobileNavOpen]=useState(false);
  const [userOpen,setUserOpen]=useState(false); const [competitionOpen,setCompetitionOpen]=useState(false); const [managerOpen,setManagerOpen]=useState(false); const [managerTarget,setManagerTarget]=useState<any>(null); const [managerUsers,setManagerUsers]=useState<string[]>([]); const [newManager,setNewManager]=useState({name:"",username:"",password:""});
  const [saving,setSaving]=useState(false); const [syncing,setSyncing]=useState(false); const [search,setSearch]=useState("");
- const [manageCompetition,setManageCompetition]=useState<any>(null); const [selectedParticipants,setSelectedParticipants]=useState<string[]>([]);
+ const [manageCompetition,setManageCompetition]=useState<any>(null); const [selectedParticipants,setSelectedParticipants]=useState<string[]>([]); const [payOverride,setPayOverride]=useState<Record<string,string>>({}); const [payBusy,setPayBusy]=useState<string|null>(null);
  const [newUser,setNewUser]=useState({name:"",username:"",password:"",role:"PARTICIPANT",mt5Login:"",mt5Server:"",mt5InvestorPassword:"",accountType:"DEMO"});
  const [newComp,setNewComp]=useState({name:"",startAt:"",endAt:"",startingBalance:1000,entryFee:30,dailyDdPct:15,maxDdPct:30,leverage:1000});
  const isParticipant=role==="PARTICIPANT";
- const users=data?.users||[]; const competitions=data?.competitions||[]; const payments=data?.payments||[]; const accounts=data?.accounts||[]; const managers=data?.managers||[]; const counts=data?.counts||{};
+ const users=data?.users||[]; const competitions=data?.competitions||[]; const payments=data?.payments||[]; const accounts=data?.accounts||[]; const managers=data?.managers||[]; const counts=data?.counts||{}; const liveManage=manageCompetition?(competitions.find((c:any)=>c.id===manageCompetition.id)||manageCompetition):null;;
  const filteredUsers=useMemo(()=>users.filter((u:any)=>(u.name+" "+u.username+" "+(u.account?.accountLogin||"")).toLowerCase().includes(search.toLowerCase())),[users,search]);
  const navItems:MenuProps["items"]=isParticipant?[
   {key:"overview",icon:<AppstoreOutlined/>,label:"My Dashboard"},
   {key:"history",icon:<LineChartOutlined/>,label:"My Performance"},
+  {key:"leaderboard",icon:<TrophyOutlined/>,label:"Leaderboard"},
+  {key:"drawdown",icon:<SafetyOutlined/>,label:"Drawdown (DD / Max DD)"},
  ]:[
   {key:"overview",icon:<AppstoreOutlined/>,label:"Overview"},
   {key:"competitions",icon:<TrophyOutlined/>,label:"Competitions"},
@@ -50,8 +52,9 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
   {key:"mt5",icon:<WifiOutlined/>,label:"XM MT5 Monitor"},
   {key:"alerts",icon:<SettingOutlined/>,label:"Alerts"},
  ];
- const titleMap:Record<string,string>={overview:isParticipant?"My Dashboard":"Admin Control Center",competitions:"Competition Management",participants:"Participant Management",managers:"Manager Accounts",payments:"Payment Management",mt5:"XM MT5 Monitoring",alerts:"Admin Alerts",history:"My Performance"};
+ const titleMap:Record<string,string>={overview:isParticipant?"My Dashboard":"Admin Control Center",competitions:"Competition Management",participants:"Participant Management",managers:"Manager Accounts",payments:"Payment Management",mt5:"XM MT5 Monitoring",alerts:"Admin Alerts",history:"My Performance",leaderboard:"Leaderboard",drawdown:"Drawdown Monitor"};
  async function refresh(){router.refresh();}
+ useEffect(()=>{setPayOverride({});},[data?.competitions]);
  useEffect(()=>{if((role==="ADMIN"&&active==="mt5")||role==="PARTICIPANT"||role==="MANAGER"){const timer=setInterval(()=>router.refresh(),15000);return()=>clearInterval(timer);}},[active,role,router]);
  async function logout(){await fetch("/api/auth/logout",{method:"POST"});window.location.href="/login";}
  async function addUser(){
@@ -68,7 +71,15 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
   setSaving(true);try{const r=await fetch(`/api/admin/competitions/${manageCompetition.id}/participants`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({userIds:selectedParticipants})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not add participants");msg.success(`${d.added} participant(s) registered.`);setManageCompetition(null);setSelectedParticipants([]);await refresh();}catch(e:any){msg.error(e.message);}finally{setSaving(false);}
  }
  async function changeRegistrationPayment(competitionId:string,userId:string,paymentStatus:string){
-  try{const r=await fetch(`/api/admin/competitions/${competitionId}/participants`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({userId,paymentStatus})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not update registration payment");msg.success("Competition payment status updated.");await refresh();}catch(e:any){msg.error(e.message);}
+  const key=`${competitionId}:${userId}`;
+  setPayBusy(key);setPayOverride(o=>({...o,[key]:paymentStatus}));
+  try{
+   const r=await fetch(`/api/admin/competitions/${competitionId}/participants`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({userId,paymentStatus})});
+   const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not update registration payment");
+   msg.success("Payment status updated.");router.refresh();
+  }catch(e:any){
+   setPayOverride(o=>{const n={...o};delete n[key];return n;});msg.error(e.message);
+  }finally{setPayBusy(null);}
  }
  async function removeCompetitionParticipant(competitionId:string,userId:string){
   try{const r=await fetch(`/api/admin/competitions/${competitionId}/participants`,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({userId})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not remove participant");msg.success("Participant removed from this competition. History retained.");await refresh();}catch(e:any){msg.error(e.message);}
@@ -261,6 +272,99 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
    </Card>
   </>;
 
+  if(active==="leaderboard"){
+   const lb=participantData?.leaderboard;
+   const rows=lb?.rows||[];
+   const me=rows.find((r:any)=>r.isMe);
+   return <>
+    <div className="pta-section-title">
+     <div>
+      <Text className="pta-eyebrow">LIVE STANDINGS</Text>
+      <Title level={2}>Leaderboard.</Title>
+      <Paragraph className="pta-muted">{lb?.competition?`${lb.competition.name} · ranked by return from your verified starting equity. Disqualified accounts and accounts with delayed MT5 data are not ranked. Updates every 15 seconds.`:"There is no active competition at the moment."}</Paragraph>
+     </div>
+    </div>
+    <Row gutter={[16,16]} className="pta-section-row">
+     <Col xs={12} xl={6}><Metric label="YOUR RANK" value={me?`#${me.rank}`:"—"} icon={<TrophyOutlined/>} sub={rows.length?`of ${rows.length} ranked`:undefined}/></Col>
+     <Col xs={12} xl={6}><Metric label="YOUR RETURN" value={me?`${Number(me.returnPct).toFixed(2)}%`:"—"} icon={<LineChartOutlined/>}/></Col>
+     <Col xs={12} xl={6}><Metric label="PRIZE POSITION" value={me&&me.prize?money(me.prize):"—"} icon={<GiftOutlined/>} sub="Top 3 receive prizes"/></Col>
+    </Row>
+    {lb?.competition&&entry&&!me?<Alert type="info" showIcon className="pta-alert" message="You are not ranked right now" description="You appear on the leaderboard once your MT5 data is up to date and your account is still qualified."/>:null}
+    <Card className="pta-panel pta-section-row" title="Standings">
+     {rows.length?<Table
+      rowKey="rank"
+      dataSource={rows}
+      pagination={false}
+      scroll={{x:520}}
+      rowClassName={(r:any)=>r.isMe?"pta-me-row":""}
+      columns={[
+       {title:"RANK",dataIndex:"rank",width:90,render:(v:number)=><Text strong>#{v}</Text>},
+       {title:"TRADER",dataIndex:"name",render:(v:string,r:any)=><span><b>{v}</b>{r.isMe?<Tag color="cyan" style={{marginLeft:8}}>YOU</Tag>:null}</span>},
+       {title:"RETURN",dataIndex:"returnPct",render:(v:number)=><Text strong style={{color:Number(v)>=0?"#27c6b7":"#ff7875"}}>{Number(v)>=0?"+":""}{Number(v).toFixed(2)}%</Text>},
+       {title:"PRIZE",dataIndex:"prize",render:(v:number|null)=>v?money(v):"—"}
+      ]}
+     />:<Empty title="No ranked participants yet" detail="Rankings appear once the competition is active and participants have fresh MT5 data."/>}
+    </Card>
+   </>;
+  }
+
+  if(active==="drawdown"){
+   const dailyLimit=Number(entry?.dailyDdPct||0);
+   const maxLimit=Number(entry?.maxDdPct||0);
+   const daily=Number(a?.dailyDdPct||0);
+   const maxDd=Number(a?.maxDdPct||0);
+   const equity=Number(a?.equity||0);
+   const dayStart=Number(a?.dayStartEquity||0);
+   const peak=Number(a?.peakEquity||0);
+   const dailyFloor=dayStart*(1-dailyLimit/100);
+   const maxFloor=peak*(1-maxLimit/100);
+   const dailyRoom=Math.max(0,equity-dailyFloor);
+   const maxRoom=Math.max(0,equity-maxFloor);
+   const closer=dailyRoom<=maxRoom?"daily":"maximum";
+   return <>
+    <div className="pta-section-title">
+     <div>
+      <Text className="pta-eyebrow">RISK CONTROL</Text>
+      <Title level={2}>Drawdown monitor.</Title>
+      <Paragraph className="pta-muted">Daily and maximum drawdown are measured on equity (balance plus floating profit/loss) and checked every time your MT5 data updates. Reaching a limit means disqualification.</Paragraph>
+     </div>
+    </div>
+    {!entry?<Card className="pta-panel"><Empty title="Drawdown monitoring is not active" detail="It starts once you are registered in an active competition."/></Card>:<>
+     {entry.qualification==="DISQUALIFIED"?<Alert type="error" showIcon className="pta-alert" message="You have been disqualified" description={`Your equity reached the ${reasonText(entry.disqualificationReason)||"drawdown limit"}.`}/>:null}
+     {entry.status==="ACTIVE"&&a?.lastSyncAt&&isStaleSync(a.lastSyncAt)?<Alert type="warning" showIcon className="pta-alert" message="Your MT5 data is delayed" description={`Last update ${agoText(a.lastSyncAt)}. This is a connection issue on our side, not a penalty. Your drawdown is checked as soon as data resumes.`}/>:null}
+     <Row gutter={[16,16]} className="pta-section-row">
+      <Col xs={12} xl={6}><Metric label="DAILY DRAWDOWN" value={`${daily.toFixed(2)}%`} icon={<SafetyOutlined/>} sub={`limit ${dailyLimit}%`}/></Col>
+      <Col xs={12} xl={6}><Metric label="MAX DRAWDOWN" value={`${maxDd.toFixed(2)}%`} icon={<SafetyOutlined/>} sub={`limit ${maxLimit}%`}/></Col>
+      <Col xs={12} xl={6}><Metric label="EQUITY" value={money(equity)} icon={<LineChartOutlined/>}/></Col>
+      <Col xs={12} xl={6}><Metric label="ROOM BEFORE BREACH" value={money(Math.min(dailyRoom,maxRoom))} icon={<WalletOutlined/>} sub={`${closer} drawdown is closer`}/></Col>
+     </Row>
+     <Row gutter={[16,16]} className="pta-section-row">
+      <Col xs={24} lg={12}>
+       <Card className="pta-panel" title="Daily drawdown">
+        <div className="pta-rule"><span>Used today (PKT day)</span><b style={{color:riskColor(daily,dailyLimit)}}>{daily.toFixed(2)}% / {dailyLimit}%</b></div>
+        <Progress percent={dailyLimit?Math.min(100,daily/dailyLimit*100):0} showInfo={false} strokeColor={riskColor(daily,dailyLimit)} trailColor="#1c2a2c"/>
+        <Divider/>
+        <div className="pta-health-row"><span>Day-start equity (00:00 PKT)</span><b>{money(dayStart)}</b></div>
+        <div className="pta-health-row"><span>Equity floor today</span><b>{money(dailyFloor)}</b></div>
+        <div className="pta-health-row"><span>Room before breach</span><b style={{color:riskColor(daily,dailyLimit)}}>{money(dailyRoom)}</b></div>
+       </Card>
+      </Col>
+      <Col xs={24} lg={12}>
+       <Card className="pta-panel" title="Maximum drawdown (trailing)">
+        <div className="pta-rule"><span>Down from peak equity</span><b style={{color:riskColor(maxDd,maxLimit)}}>{maxDd.toFixed(2)}% / {maxLimit}%</b></div>
+        <Progress percent={maxLimit?Math.min(100,maxDd/maxLimit*100):0} showInfo={false} strokeColor={riskColor(maxDd,maxLimit)} trailColor="#1c2a2c"/>
+        <Divider/>
+        <div className="pta-health-row"><span>Peak equity</span><b>{money(peak)}</b></div>
+        <div className="pta-health-row"><span>Equity floor (follows your peak up)</span><b>{money(maxFloor)}</b></div>
+        <div className="pta-health-row"><span>Room before breach</span><b style={{color:riskColor(maxDd,maxLimit)}}>{money(maxRoom)}</b></div>
+       </Card>
+      </Col>
+     </Row>
+     <Alert type="info" showIcon message="How it works" description={`Daily drawdown restarts at 00:00 Pakistan time from that moment's equity. Maximum drawdown trails your highest equity, so every new peak raises the floor. Your competition started from ${money(Number(entry.startingEquity||0))}. Limits: daily ${dailyLimit}%, maximum ${maxLimit}%.`}/>
+    </>}
+   </>;
+  }
+
   return <><div className="pta-section-title"><div><Text className="pta-eyebrow">PARTICIPANT TERMINAL</Text><Title level={2}>Welcome, {userName}.</Title><Paragraph className="pta-muted">Your private trading performance and account synchronization status.</Paragraph></div></div>{!a||a.status!=="CONNECTED"?<Alert type="info" showIcon message="MT5 data is not available yet" description="Your account will show verified performance after the administrator registers your MT5 login and the monitoring bridge sends its first snapshot."/>:null}<Row gutter={[16,16]} className="pta-section-row"><Col xs={12} xl={6}><Metric label="BALANCE" value={money(a?.balance||0)} icon={<WalletOutlined/>}/></Col><Col xs={12} xl={6}><Metric label="EQUITY" value={money(a?.equity||0)} icon={<LineChartOutlined/>}/></Col><Col xs={12} xl={6}><Metric label="FLOATING P/L" value={money(a?.floatingPnl||0)} icon={<DollarOutlined/>}/></Col><Col xs={12} xl={6}><Metric label="PAYMENT" value={p?.status||"PENDING"} icon={<GiftOutlined/>}/></Col></Row>{entry?<Card className="pta-panel pta-section-row" title="Risk monitor" extra={<Tag color={entry.qualification==="QUALIFIED"?"cyan":entry.qualification==="DISQUALIFIED"?"error":"warning"}>{entry.qualification==="DATA_UNAVAILABLE"?"AWAITING DATA":entry.qualification}</Tag>}>
   {entry.qualification==="DISQUALIFIED"?<Alert type="error" showIcon className="pta-alert" message="You have been disqualified" description={`Your equity reached the ${reasonText(entry.disqualificationReason)||"drawdown limit"}.`}/>:null}
   {entry.status==="ACTIVE"&&a?.lastSyncAt&&isStaleSync(a.lastSyncAt)?<Alert type="warning" showIcon className="pta-alert" message="Your MT5 data is delayed" description={`Last update ${agoText(a.lastSyncAt)}. This is a connection issue on our side, not a penalty. Your drawdown continues to be checked as soon as data resumes.`}/>:null}
@@ -274,7 +378,7 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
   <div className="pta-health-row"><span>Last MT5 update</span><b suppressHydrationWarning>{agoText(a?.lastSyncAt)}</b></div>
   {entry.status==="COMPLETED"?<div className="pta-health-row"><span>Final result</span><b>{entry.rank?`Rank #${entry.rank}`:"Not ranked"}{entry.returnPct!=null?` · ${Number(entry.returnPct).toFixed(2)}%`:""}{entry.prize?` · Prize ${money(entry.prize)}`:""}</b></div>:null}
  </Card>:null}<Card className="pta-panel pta-section-row" title="Account status"><DescriptionsCompat account={a}/></Card><Card className="pta-panel pta-section-row" title="Live open positions">{a?.positions?.length?<Table rowKey="ticket" dataSource={a.positions} columns={[{title:"SYMBOL",dataIndex:"symbol"},{title:"SIDE",dataIndex:"side"},{title:"VOLUME",dataIndex:"volume"},{title:"OPEN PRICE",dataIndex:"openPrice"},{title:"CURRENT PRICE",dataIndex:"currentPrice"},{title:"FLOATING P/L",dataIndex:"profit",render:(v:number)=>money(v)}]} pagination={false} scroll={{x:650}}/>:<Empty title="No open positions" detail="Open positions will appear here after the next MT5 synchronization."/>}</Card></>}
- return <ConfigProvider theme={{token:{colorLink:"#6bded3",colorPrimary:"#1bb5a8",colorBgBase:"#0b1113",colorBgContainer:"#111a1c",colorBgElevated:"#162224",colorText:"#edf6f5",colorTextSecondary:"#91a6a4",colorBorder:"#263638",borderRadius:12},components:{Button:{primaryColor:"#061b19"},Menu:{darkItemBg:"transparent",darkSubMenuItemBg:"transparent",darkItemSelectedBg:"#173c39",darkItemSelectedColor:"#71ded4"},Table:{headerBg:"#142022",rowHoverBg:"#172426",borderColor:"#263638"},Card:{colorBgContainer:"#111a1c"},Layout:{siderBg:"#0b1113",headerBg:"#0b1113",bodyBg:"#0b1113"}}}}>
+ return <ConfigProvider theme={{token:{colorLink:"#6bded3",colorPrimary:"#1bb5a8",colorBgBase:"#0b1113",colorBgContainer:"#111a1c",colorBgElevated:"#162224",colorText:"#edf6f5",colorTextSecondary:"#91a6a4",colorBorder:"#263638",colorTextPlaceholder:"#7f9697",borderRadius:12},components:{Button:{primaryColor:"#061b19"},Menu:{darkItemBg:"transparent",darkSubMenuItemBg:"transparent",darkItemSelectedBg:"#173c39",darkItemSelectedColor:"#71ded4"},Table:{headerBg:"#142022",rowHoverBg:"#172426",borderColor:"#263638"},Card:{colorBgContainer:"#111a1c"},Layout:{siderBg:"#0b1113",headerBg:"#0b1113",bodyBg:"#0b1113"}}}}>
  {contextHolder}{modalHolder}<Layout className="pta-layout"><Sider width={252} collapsedWidth={78} collapsed={collapsed} trigger={null} className="pta-sider"><div className="pta-side-brand"><Brand/><Button type="text" className="pta-collapse" onClick={()=>setCollapsed(!collapsed)}>{collapsed?"»":"«"}</Button></div><div className="pta-role-label">{isParticipant?"PARTICIPANT AREA":"ADMINISTRATION"}</div><Menu theme="dark" mode="inline" selectedKeys={[active]} items={navItems} onClick={({key})=>setActive(key)} className="pta-menu"/><div className="pta-sider-bottom"><div className="pta-side-status">● {collapsed?"":"DATABASE CONNECTED"}</div><div className="pta-user-mini"><Avatar style={{background:"#174641",color:"#8be6dc"}} icon={<UserOutlined/>}/>{!collapsed&&<div><b>{userName}</b><small>{role}</small></div>}</div></div></Sider><Layout className="pta-main-layout"><Header className="pta-header"><Button className="pta-mobile-menu" type="text" icon={<MenuOutlined/>} aria-label="Open navigation menu" onClick={()=>setMobileNavOpen(true)}/><div className="pta-breadcrumb"><Text className="pta-muted">Prestige</Text><span>/</span><b title={titleMap[active]}>{titleMap[active]}</b></div><Space><Tag color="success">{role}</Tag><Button type="text" icon={<LogoutOutlined/>} onClick={logout}>Sign out</Button></Space></Header><Drawer title={<Brand/>} placement="left" width={280} open={mobileNavOpen} onClose={()=>setMobileNavOpen(false)} className="pta-drawer" styles={{body:{padding:0,background:"#0b1113"},header:{background:"#0b1113",borderBottom:"1px solid #203033"}}}><div className="pta-role-label">{isParticipant?"PARTICIPANT AREA":"ADMINISTRATION"}</div><Menu theme="dark" mode="inline" selectedKeys={[active]} items={navItems} onClick={({key})=>{setActive(key);setMobileNavOpen(false);}} className="pta-menu"/><div className="pta-sider-bottom"><div className="pta-side-status">DATABASE CONNECTED</div><div className="pta-user-mini"><Avatar style={{background:"#174641",color:"#8be6dc"}} icon={<UserOutlined/>}/><div><b>{userName}</b><small>{role}</small></div></div></div></Drawer><Content className="pta-content">{isParticipant?renderParticipant():renderAdmin()}</Content><div className="pta-footer"><span>PRESTIGE TRADING ARENA</span><span>DATABASE CONNECTED · LIVE DATA ONLY</span></div></Layout></Layout>
  <Modal title="Add participant / user" open={userOpen} onCancel={()=>setUserOpen(false)} onOk={addUser} confirmLoading={saving} okText="Create account"><Form layout="vertical"><Form.Item label="Full name" required><Input value={newUser.name} onChange={e=>setNewUser({...newUser,name:e.target.value})}/></Form.Item><Form.Item label="Username" required><Input value={newUser.username} onChange={e=>setNewUser({...newUser,username:e.target.value})}/></Form.Item><Form.Item label="Temporary password (minimum 12 characters)" required><Input.Password value={newUser.password} onChange={e=>setNewUser({...newUser,password:e.target.value})}/></Form.Item><Form.Item label="Account type"><Input value="Participant" disabled/></Form.Item>{newUser.role==="PARTICIPANT"&&<><Form.Item label="XM MT5 account type"><Select value={newUser.accountType} options={[{value:"DEMO",label:"XM Demo (required)"}]} disabled/></Form.Item><Form.Item label="XM MT5 login ID" required><Input value={newUser.mt5Login} onChange={e=>setNewUser({...newUser,mt5Login:e.target.value})} placeholder="Numeric demo account login"/></Form.Item><Form.Item label="XM MT5 server" required><Input value={newUser.mt5Server} onChange={e=>setNewUser({...newUser,mt5Server:e.target.value})} placeholder="Exact server name shown in MT5"/></Form.Item><Form.Item label="MT5 investor password" required><Input.Password autoComplete="new-password" value={newUser.mt5InvestorPassword} onChange={e=>setNewUser({...newUser,mt5InvestorPassword:e.target.value})} placeholder="Read-only investor password"/></Form.Item><Alert type="warning" showIcon message="Only XM Demo accounts are accepted. Credentials are encrypted in the database; never share them in chat."/></>}</Form></Modal>
  <Modal title="Create manager account" open={managerOpen} onCancel={()=>setManagerOpen(false)} onOk={createManager} confirmLoading={saving} okText="Create manager"><Form layout="vertical"><Form.Item label="Full name" required><Input value={newManager.name} onChange={e=>setNewManager({...newManager,name:e.target.value})}/></Form.Item><Form.Item label="Username" required><Input value={newManager.username} onChange={e=>setNewManager({...newManager,username:e.target.value})}/></Form.Item><Form.Item label="Temporary password (minimum 12 characters)" required><Input.Password value={newManager.password} onChange={e=>setNewManager({...newManager,password:e.target.value})}/></Form.Item><Alert type="info" message="Managers must change their temporary password at first login. They can only access participants assigned to them."/></Form></Modal>
@@ -290,12 +394,18 @@ export default function ArenaWorkspace({role,userName,username,data,participantD
  </Modal>
  <Modal title={`Edit participant — ${editTarget?.name||""}`} open={!!editTarget} onCancel={()=>setEditTarget(null)} onOk={saveEdit} confirmLoading={saving} okText="Save changes"><Form layout="vertical"><Form.Item label="Full name"><Input value={editForm.name} onChange={e=>setEditForm({...editForm,name:e.target.value})}/></Form.Item><Form.Item label="Username"><Input value={editForm.username} onChange={e=>setEditForm({...editForm,username:e.target.value})}/></Form.Item><Form.Item label="XM MT5 login ID"><Input value={editForm.mt5Login} onChange={e=>setEditForm({...editForm,mt5Login:e.target.value})}/></Form.Item><Form.Item label="XM MT5 server"><Input value={editForm.mt5Server} onChange={e=>setEditForm({...editForm,mt5Server:e.target.value})} placeholder="Exact server name shown in MT5"/></Form.Item><Form.Item label="MT5 investor password (leave blank to keep the current one)"><Input.Password autoComplete="new-password" value={editForm.mt5InvestorPassword} onChange={e=>setEditForm({...editForm,mt5InvestorPassword:e.target.value})}/></Form.Item><Form.Item label="New temporary login password (optional, minimum 12 characters)"><Input.Password autoComplete="new-password" value={editForm.password} onChange={e=>setEditForm({...editForm,password:e.target.value})}/></Form.Item><Alert type="info" showIcon message="After changing the MT5 login, server or investor password, press Sync all accounts to bridge in XM MT5 Monitoring. The MT5 login cannot be changed while the participant is in an active competition."/></Form></Modal>
  <Modal title="Create competition" open={competitionOpen} onCancel={()=>setCompetitionOpen(false)} onOk={addCompetition} confirmLoading={saving} okText="Create draft"><Form layout="vertical"><Form.Item label="Competition name" required><Input value={newComp.name} onChange={e=>setNewComp({...newComp,name:e.target.value})}/></Form.Item><Row gutter={12}><Col span={12}><Form.Item label="Start date"><Input type="datetime-local" value={newComp.startAt} onChange={e=>setNewComp({...newComp,startAt:e.target.value})}/></Form.Item></Col><Col span={12}><Form.Item label="End date"><Input type="datetime-local" value={newComp.endAt} onChange={e=>setNewComp({...newComp,endAt:e.target.value})}/></Form.Item></Col></Row><Row gutter={12}><Col span={12}><Form.Item label="Starting balance"><InputNumber min={1} value={newComp.startingBalance} onChange={v=>setNewComp({...newComp,startingBalance:Number(v||1000)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Entry fee"><InputNumber min={0} value={newComp.entryFee} onChange={v=>setNewComp({...newComp,entryFee:Number(v||0)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Daily drawdown %"><InputNumber min={0.1} max={100} value={newComp.dailyDdPct} onChange={v=>setNewComp({...newComp,dailyDdPct:Number(v||15)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Trailing max drawdown %"><InputNumber min={0.1} max={100} value={newComp.maxDdPct} onChange={v=>setNewComp({...newComp,maxDdPct:Number(v||30)})} style={{width:"100%"}}/></Form.Item></Col><Col span={12}><Form.Item label="Required leverage"><InputNumber min={1} max={2000} value={newComp.leverage} onChange={v=>setNewComp({...newComp,leverage:Number(v||1000)})} style={{width:"100%"}}/></Form.Item></Col></Row><Alert type="info" message="New competitions are saved as DRAFT. No sample entries or prizes are preloaded."/></Form></Modal>
- <Modal title={`Manage participants — ${manageCompetition?.name||"Competition"}`} open={!!manageCompetition} onCancel={()=>{setManageCompetition(null);setSelectedParticipants([]);}} onOk={assignParticipants} confirmLoading={saving} okText="Add selected participants" width={680}>
-  {manageCompetition&&<>
-   <Alert type="info" showIcon message={`${(manageCompetition.participants||[]).length} participant(s) currently registered. Existing registrations are not duplicated.`} style={{marginBottom:16}}/>
-   <Form layout="vertical"><Form.Item label="Select participants to add"><Select mode="multiple" showSearch optionFilterProp="label" placeholder="Choose participants" value={selectedParticipants} onChange={setSelectedParticipants} options={users.filter((u:any)=>!(manageCompetition.participants||[]).some((p:any)=>p.user.id===u.id)).map((u:any)=>({value:u.id,label:`${u.name} (@${u.username})`}))}/></Form.Item></Form>
+ <Modal title={`Manage participants — ${liveManage?.name||"Competition"}`} open={!!manageCompetition} onCancel={()=>{setManageCompetition(null);setSelectedParticipants([]);}} onOk={assignParticipants} confirmLoading={saving} okText="Add selected" width="min(760px, calc(100vw - 24px))" centered styles={{body:{maxHeight:"70vh",overflowY:"auto",overflowX:"hidden"}}} className="pta-manage-modal">
+  {liveManage&&<>
+   <Alert type="info" showIcon message={`${(liveManage.participants||[]).length} participant(s) currently registered. Existing registrations are not duplicated.`} style={{marginBottom:16}}/>
+   <Form layout="vertical"><Form.Item label="Select participants to add"><Select style={{width:"100%"}} mode="multiple" showSearch optionFilterProp="label" placeholder="Choose participants" value={selectedParticipants} onChange={setSelectedParticipants} options={users.filter((u:any)=>!(liveManage.participants||[]).some((p:any)=>p.user.id===u.id)).map((u:any)=>({value:u.id,label:`${u.name} (@${u.username})`}))}/></Form.Item></Form>
    <Divider orientation="left">Registered participants</Divider>
-   {(manageCompetition.participants||[]).length?<Table size="small" rowKey={(p:any)=>p.user.id} pagination={false} dataSource={manageCompetition.participants} columns={[{title:"NAME",render:(_:any,p:any)=><span><b>{p.user.name}</b><br/><Text className="pta-muted">@{p.user.username}</Text></span>},{title:"MT5 LOGIN / SERVER",render:(_:any,p:any)=><span>{p.user.account?.accountLogin||"Not added"}<br/><Text className="pta-muted">{p.user.account?.server||"—"}</Text></span>},{title:"ENTRY FEE",render:(_:any,p:any)=>money(p.entryFee||0)},{title:"PAYMENT",render:(_:any,p:any)=><Tag color={p.paymentStatus==="PAID"?"success":"warning"}>{p.paymentStatus||"UNPAID"}</Tag>},{title:"ACTION",render:(_:any,p:any)=><Space><Button size="small" onClick={()=>changeRegistrationPayment(manageCompetition.id,p.user.id,p.paymentStatus==="PAID"?"UNPAID":"PAID")}>{p.paymentStatus==="PAID"?"Mark unpaid":"Mark paid"}</Button><Button size="small" danger onClick={()=>removeCompetitionParticipant(manageCompetition.id,p.user.id)}>Remove</Button></Space>} ]}/>:<Empty title="No participants registered" detail="Select participants above and add them to this competition."/>}
+   {(liveManage.participants||[]).length?<Table size="small" rowKey={(p:any)=>p.user.id} pagination={false} scroll={{x:640}} dataSource={liveManage.participants} columns={[
+    {title:"NAME",render:(_:any,p:any)=><span><b>{p.user.name}</b><br/><Text className="pta-muted">@{p.user.username}</Text></span>},
+    {title:"MT5 LOGIN / SERVER",render:(_:any,p:any)=><span>{p.user.account?.accountLogin||"Not added"}<br/><Text className="pta-muted">{p.user.account?.server||"—"}</Text></span>},
+    {title:"ENTRY FEE",render:(_:any,p:any)=>money(p.entryFee||0)},
+    {title:"PAYMENT",render:(_:any,p:any)=>{const st=payOverride[`${liveManage.id}:${p.user.id}`]||((p.paymentStatus==="PAID"||p.user?.payment?.status==="PAID")?"PAID":"UNPAID");return <Tag color={st==="PAID"?"success":"warning"}>{st}</Tag>;}},
+    {title:"ACTION",render:(_:any,p:any)=>{const key=`${liveManage.id}:${p.user.id}`;const st=payOverride[key]||((p.paymentStatus==="PAID"||p.user?.payment?.status==="PAID")?"PAID":"UNPAID");return <Space wrap size={6}><Button size="small" loading={payBusy===key} onClick={()=>changeRegistrationPayment(liveManage.id,p.user.id,st==="PAID"?"UNPAID":"PAID")}>{st==="PAID"?"Mark unpaid":"Mark paid"}</Button><Button size="small" danger onClick={()=>removeCompetitionParticipant(liveManage.id,p.user.id)}>Remove</Button></Space>;}}
+   ]}/>:<Empty title="No participants registered" detail="Select participants above and add them to this competition."/>}
   </>}
  </Modal>
  </ConfigProvider>;

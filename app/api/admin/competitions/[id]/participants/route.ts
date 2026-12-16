@@ -22,11 +22,16 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   const newlyAdded = userIds.filter((userId: string) => !alreadyRegistered.has(userId));
   const limit = maxParticipants();
   if (alreadyRegistered.size + newlyAdded.length > limit) return NextResponse.json({ error: `A competition can have at most ${limit} participants (currently ${alreadyRegistered.size}).` }, { status: 409 });
-  const result = await Promise.all(newlyAdded.map((userId: string) => tx.competitionParticipant.upsert({
-    where: { competitionId_userId: { competitionId: id, userId } },
-    create: { competitionId: id, userId, status: "REGISTERED", paymentStatus: "UNPAID", entryFee: competition.entryFee },
-    update: { status: "REGISTERED", removedAt: null },
-  })));
+  const paidRows = await tx.payment.findMany({ where: { userId: { in: newlyAdded }, status: "PAID" }, select: { userId: true } });
+  const paidUsers = new Set(paidRows.map(r => r.userId));
+  const result = await Promise.all(newlyAdded.map((userId: string) => {
+    const paymentStatus = paidUsers.has(userId) ? ("PAID" as const) : ("UNPAID" as const);
+    return tx.competitionParticipant.upsert({
+      where: { competitionId_userId: { competitionId: id, userId } },
+      create: { competitionId: id, userId, status: "REGISTERED", paymentStatus, entryFee: competition.entryFee },
+      update: { status: "REGISTERED", removedAt: null, paymentStatus },
+    });
+  }));
   return NextResponse.json({ added: result.length }, { status: 200 });
   });
 }
@@ -62,6 +67,19 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   const registration = await tx.competitionParticipant.findUnique({ where: { competitionId_userId: { competitionId: id, userId } } });
   if (!registration || registration.status !== "REGISTERED") return NextResponse.json({ error: "Active registration not found." }, { status: 404 });
   const updated = await tx.competitionParticipant.update({ where: { id: registration.id }, data: { paymentStatus } });
+  // One entry-fee record per participant: keep the Payments tab, the participant's own view
+  // and every open registration of theirs showing the same status.
+  const competition = await tx.competition.findUnique({ where: { id }, select: { entryFee: true } });
+  const paidAt = paymentStatus === "PAID" ? new Date() : null;
+  await tx.payment.upsert({
+    where: { userId },
+    create: { userId, amount: competition?.entryFee ?? 30, status: paymentStatus, paidAt },
+    update: { status: paymentStatus, paidAt },
+  });
+  await tx.competitionParticipant.updateMany({
+    where: { userId, status: "REGISTERED", competition: { status: { in: ["DRAFT", "ACTIVE"] } } },
+    data: { paymentStatus },
+  });
   return NextResponse.json({ registration: updated });
   });
 }
