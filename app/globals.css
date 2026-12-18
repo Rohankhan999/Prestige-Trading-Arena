@@ -155,3 +155,46 @@ button.pta-login-link:hover{background:#18302e}
 .ant-select-selection-placeholder{color:#7f9697!important;opacity:1!important}
 /* manage-members modal on small screens */
 @media (max-width:640px){.pta-manage-modal .ant-modal-body{padding:14px 12px}.pta-manage-modal .ant-modal-footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}}
+
+/* ================= status / side tags ================= */
+.pta-tag,.pta-side{font-weight:800!important;letter-spacing:.4px;border-radius:7px!important;font-size:10px!important;padding:1px 9px!important;line-height:19px!important}
+.pta-tag-ok{background:#0f3a33!important;color:#3ddc97!important;border:1px solid #1f7a63!important}
+.pta-tag-warn{background:#3d3210!important;color:#f5c04a!important;border:1px solid #7d6620!important}
+.pta-tag-bad{background:#4a1a1f!important;color:#ff7a7a!important;border:1px solid #8a2f38!important}
+.pta-tag-info{background:#12304a!important;color:#6cb8ff!important;border:1px solid #2a5f94!important}
+.pta-tag-muted{background:#1b2a2c!important;color:#8fa6a4!important;border:1px solid #2c4346!important}
+.pta-side-buy{background:#0f3d2f!important;color:#3ddc97!important;border:1px solid #1f7a57!important}
+.pta-side-sell{background:#4a1a1f!important;color:#ff6b6b!important;border:1px solid #8a2f38!important}
+
+/* ================= equal-height cards ================= */
+.ant-row>.ant-col:has(>.pta-metric),.ant-row>.ant-col:has(>.pta-panel){display:flex}
+.ant-col>.pta-metric,.ant-col>.pta-panel{flex:1 1 auto;min-width:0;width:100%}
+
+/* ================= motion ================= */
+@keyframes pta-rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+@keyframes pta-fade{from{opacity:0}to{opacity:1}}
+@keyframes pta-sheen{0%{background-position:-200% 0}100%{background-position:200% 0}}
+@keyframes pta-pulse{0%,100%{box-shadow:0 0 0 0 rgba(61,220,151,.45)}50%{box-shadow:0 0 0 6px rgba(61,220,151,0)}}
+.pta-view{animation:pta-fade .35s ease both}
+.pta-section-title{animation:pta-rise .5s cubic-bezier(.2,.7,.2,1) both}
+.pta-metric,.pta-panel{animation:pta-rise .55s cubic-bezier(.2,.7,.2,1) both;transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease}
+.ant-row>.ant-col:nth-child(2)>.pta-metric,.ant-row>.ant-col:nth-child(2)>.pta-panel{animation-delay:.06s}
+.ant-row>.ant-col:nth-child(3)>.pta-metric,.ant-row>.ant-col:nth-child(3)>.pta-panel{animation-delay:.12s}
+.ant-row>.ant-col:nth-child(4)>.pta-metric,.ant-row>.ant-col:nth-child(4)>.pta-panel{animation-delay:.18s}
+.ant-row>.ant-col:nth-child(5)>.pta-metric,.ant-row>.ant-col:nth-child(5)>.pta-panel{animation-delay:.24s}
+.ant-row>.ant-col:nth-child(n+6)>.pta-metric,.ant-row>.ant-col:nth-child(n+6)>.pta-panel{animation-delay:.3s}
+.pta-metric:hover,.pta-panel:hover{transform:translateY(-3px);border-color:#2f5b58!important;box-shadow:0 18px 46px #0005}
+.pta-metric-icon{transition:transform .3s ease}
+.pta-metric:hover .pta-metric-icon{transform:scale(1.18) rotate(-6deg)}
+.pta-metric-value{transition:color .4s ease}
+.ant-table-tbody>tr.ant-table-row{animation:pta-fade .45s ease both}
+.ant-table-tbody>tr.ant-table-row>td{transition:background-color .2s ease}
+.ant-progress-bg,.ant-progress-inner{transition:width .8s cubic-bezier(.2,.7,.2,1),background-color .4s ease!important}
+.ant-btn{transition:transform .15s ease,box-shadow .2s ease,background-color .2s ease,border-color .2s ease!important}
+.ant-btn:not(:disabled):active{transform:scale(.96)}
+.ant-btn-primary:not(:disabled):hover{box-shadow:0 6px 20px rgba(27,181,168,.35)}
+.ant-modal .ant-modal-content{animation:pta-rise .3s cubic-bezier(.2,.7,.2,1) both}
+.ant-menu-item{transition:background-color .2s ease,color .2s ease,padding-left .2s ease!important}
+.ant-menu-item:hover{padding-left:calc(var(--pta-menu-pad,24px) + 3px)!important}
+.pta-tag-ok,.pta-side-buy{animation:pta-fade .4s ease both}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
